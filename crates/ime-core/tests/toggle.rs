@@ -119,6 +119,47 @@ fn either_order_and_either_hand_toggles() {
     }
 }
 
+/// Fast typing: the last letter of a word is still going up when the chord
+/// starts. Its release says nothing about the chord.
+#[test]
+fn release_of_a_key_pressed_before_the_chord_still_toggles() {
+    let a = 'a' as u32;
+    let sequences: [Vec<KeyEvent>; 3] = [
+        vec![
+            KeyEvent::press(a, Mods::NONE),
+            KeyEvent::press(keysym::CONTROL_L, Mods::NONE),
+            KeyEvent::release(a, C),
+            KeyEvent::press(keysym::SHIFT_L, C),
+            KeyEvent::release(keysym::SHIFT_L, CS),
+            KeyEvent::release(keysym::CONTROL_L, C),
+        ],
+        vec![
+            KeyEvent::press(a, Mods::NONE),
+            KeyEvent::press(keysym::SHIFT_L, Mods::NONE),
+            KeyEvent::press(keysym::CONTROL_L, S),
+            KeyEvent::release(a, CS),
+            KeyEvent::release(keysym::CONTROL_L, CS),
+            KeyEvent::release(keysym::SHIFT_L, S),
+        ],
+        vec![
+            KeyEvent::press(a, Mods::NONE),
+            KeyEvent::press(keysym::SPACE, Mods::NONE),
+            KeyEvent::press(keysym::CONTROL_L, Mods::NONE),
+            KeyEvent::release(a, C),
+            KeyEvent::press(keysym::SHIFT_L, C),
+            KeyEvent::release(keysym::SPACE, CS),
+            KeyEvent::release(keysym::SHIFT_L, CS),
+            KeyEvent::release(keysym::CONTROL_L, C),
+        ],
+    ];
+    for events in sequences {
+        let mut ime = ime();
+        let id = ctx(&mut ime, PREEDIT);
+        run(&mut ime, id, &events);
+        assert_eq!(ime.mode(), Mode::En);
+    }
+}
+
 #[test]
 fn auto_repeat_of_a_held_modifier_still_toggles() {
     let mut ime = ime();
@@ -192,10 +233,10 @@ fn anything_but_a_clean_tap_does_not_toggle() {
             ],
         ),
         (
-            "a key released in between",
+            "a key pressed during the chord",
             vec![
-                KeyEvent::press(a, Mods::NONE),
                 KeyEvent::press(keysym::CONTROL_L, Mods::NONE),
+                KeyEvent::press(a, C),
                 KeyEvent::release(a, C),
                 KeyEvent::press(keysym::SHIFT_L, C),
                 KeyEvent::release(keysym::SHIFT_L, CS),

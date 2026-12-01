@@ -392,7 +392,9 @@ impl Ime {
         let release = ev.released();
         let class = classify(ev.keysym);
 
-        // Modifiers always go on to the application (D7).
+        // Modifiers always go on to the application (D7). Only a press spoils
+        // a tap: a release mid-chord belongs to a key pressed before it, such
+        // as the last letter of a word typed fast.
         match class {
             KeyClass::Chord(key) => {
                 let foreign = ev.state.intersects(Mods::FOREIGN_TO_TAP);
@@ -406,10 +408,15 @@ impl Ime {
                 return pass(actions);
             }
             KeyClass::Modifier => {
-                ctx.tap.spoil();
+                if !release {
+                    ctx.tap.spoil();
+                }
                 return pass(actions);
             }
-            KeyClass::Letter(_) | KeyClass::BackSpace | KeyClass::Boundary => ctx.tap.spoil(),
+            KeyClass::Letter(_) | KeyClass::BackSpace | KeyClass::Boundary if !release => {
+                ctx.tap.spoil();
+            }
+            KeyClass::Letter(_) | KeyClass::BackSpace | KeyClass::Boundary => {}
         }
         if release {
             return pass(actions);

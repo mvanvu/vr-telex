@@ -659,3 +659,18 @@ fn all_caps_unchanged_words_keep_the_previous_language() {
     );
     assert_eq!(sentence(&["the", "UI", "has"]), ["the", "UI", "has"]);
 }
+
+#[test]
+fn horn_spread_commits_the_vietnamese_word() {
+    check(
+        Lang::Unknown,
+        &[
+            ("dduwocj", "được", Lang::Vi),
+            ("nguwoif", "người", Lang::Vi),
+            ("tuwo", "tuwo", Lang::En),
+            // `ư` typed as a lone `w` keeps English words apart.
+            ("won", "won", Lang::En),
+            ("swot", "swot", Lang::En),
+        ],
+    );
+}

@@ -1,8 +1,9 @@
 //! Ctrl+Shift tapped alone (D7).
 //!
 //! The tap fires on the release of the last of Ctrl/Shift when both were
-//! down together, in either order, no other key was pressed or released in
-//! between, and the chord lasted under a second from its first press.
+//! down together, in either order, no other key was pressed in between, and
+//! the chord lasted under a second from its first press. A key released in
+//! between was pressed before the chord and does not count.
 
 use std::time::{Duration, Instant};
 

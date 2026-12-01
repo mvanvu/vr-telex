@@ -550,6 +550,9 @@ impl Composer {
     fn apply(&mut self, ch: char) -> Step {
         let k = ch.to_ascii_lowercase();
         let upper = ch.is_ascii_uppercase();
+        if k != 'w' {
+            self.spread_horn();
+        }
         let syl = parse(&self.letters, self.tone);
         let has_nucleus = syl.is_some_and(|s| s.ns < s.ne);
 
@@ -597,6 +600,21 @@ impl Composer {
 
         self.letters.push(Letter::new(k, upper));
         self.validated()
+    }
+
+    /// `ưo` is no Vietnamese nucleus: once a key other than `w` follows it,
+    /// the horn goes on the `o` too (`dduwocj` → được, `nguwoif` → người),
+    /// as when the second `w` is skipped or lost in fast typing. An `ư` typed
+    /// as a lone `w` is left alone, so English words (`won`, `swot`) still
+    /// fall back to their keys.
+    fn spread_horn(&mut self) {
+        if let Some(i) = self
+            .letters
+            .windows(2)
+            .position(|w| w[0].ch == 'ư' && !w[0].w_alone && w[1].ch == 'o')
+        {
+            self.letters[i + 1].ch = 'ơ';
+        }
     }
 
     /// `aa` → â, `ee` → ê, `oo` → ô; a repeat undoes it. The two keys must be

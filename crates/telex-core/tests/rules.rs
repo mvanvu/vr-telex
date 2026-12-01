@@ -464,3 +464,39 @@ fn backspace_after_mid_word_undo_follows_shown_text() {
     c.push('a');
     assert_eq!(c.text(), "lisa");
 }
+
+/// `ưo` is never Vietnamese: a key after it (other than `w`) that would need
+/// the horn on `o` too puts it there, so a skipped second `w` still gives ươ.
+#[test]
+fn horn_on_u_alone_spreads_to_o() {
+    check(&[
+        ("dduwocj", "được"),
+        ("dduwojc", "được"),
+        ("nguwoif", "người"),
+        ("nguwofi", "người"),
+        ("tuwongr", "tưởng"),
+        ("muwowif", "mười"),
+        ("DDUWOCJ", "ĐƯỢC"),
+        ("Dduwocj", "Được"),
+        ("huwou", "hươu"),
+        // Still waiting: the next key may be the second `w`.
+        ("tuwo", "tưo"),
+        ("dduwowcj", "được"),
+        ("dduowcj", "được"),
+    ]);
+}
+
+#[test]
+fn backspace_after_the_horn_spread() {
+    let mut c = Composer::new();
+    for ch in "dduwocj".chars() {
+        c.push(ch);
+    }
+    c.pop();
+    assert_eq!(c.text(), "đươc");
+    c.pop();
+    assert_eq!(c.text(), "đươ");
+    c.push('n');
+    c.push('g');
+    assert_eq!(c.text(), "đương");
+}
