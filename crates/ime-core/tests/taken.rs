@@ -306,3 +306,27 @@ fn a_field_that_shows_its_preedit_as_its_text_gets_it_back() {
     app.type_str(&mut ime, id, "v");
     assert!(ime.preedit_taken(id, "v").is_some());
 }
+
+#[test]
+fn a_focus_in_without_a_focus_out_drops_the_held_letters() {
+    let mut ime = ime();
+    let id = ctx(&mut ime, PREEDIT);
+    let mut app = App::default();
+    app.type_str(&mut ime, id, "m");
+    take_preedit(&mut app, &mut ime, id);
+    app.type_str(&mut ime, id, "edia");
+    ime.focus_in(id);
+    assert!(!ime.holding(id));
+    assert_eq!(ime.commit_held(id), []);
+    assert_eq!(ime.buffered_len(id), 0);
+    assert_eq!(app.text, "m");
+    // The new field gets a preedit again.
+    let last = app.type_str(&mut ime, id, "vi").pop().expect("a key");
+    assert_eq!(
+        last.actions,
+        [Action::UpdatePreedit {
+            text: "vi".into(),
+            cursor: 2
+        }]
+    );
+}

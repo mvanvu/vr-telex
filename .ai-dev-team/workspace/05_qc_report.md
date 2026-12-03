@@ -55,3 +55,40 @@ Engine: real Chrome in the tests/e2e headless GNOME Shell sandbox, daemon built 
 Defects: DEF-1 (minor, within D-FB-1 spirit but wider than stated): accepted cost `dđược` recurs on the first word after an EN->VI toggle inside a held controlled field. Repro: focus controlled input, type `media `, Ctrl+Shift, Ctrl+Shift, type `dduowcj ` -> `dđược`. Artifact: qa-artifacts/FB-1/qc/e2e-qc2.log (X3c). Leader decides accept/fix.
 
 QC_PASS FB-1
+
+## QC FB-3
+Engine: bash scenarios of tests/install/run.sh (env -i sandbox, keyfile backend) via run-heavy.sh; logs in qa-artifacts/FB-3/qc/run/. No project file changed.
+- AC-10 PASS: switch_keys_off, setup_fresh, fresh_fcitx5 -> both keys `[]` after install, originals saved in manifest (checks "manifest saves switch-input-source[-backward]").
+- AC-11 PASS: switch_keys_off (uninstall restores Ctrl+Space / Shift+Ctrl+Space; re-run keeps first saved original), switch_keys_user_edit (user change kept, "kept your change" message), switch_keys_upgrade, switch_keys_default (`--remove` on unset original -> key reset), legacy_rollback.
+- AC-12 PASS: install output "Ctrl+Shift is the only switch between Vietnamese and English" and "./uninstall.sh turns them back on"; README Usage table (line 187) has no Ctrl+Space row; remaining Ctrl+Space mentions (README 190-199) are only the restore instructions.
+- Shellcheck PASS: both CI commands of test.yml exit 0 (rc 0, no output).
+- Run: 7 scenarios, 0 failed.
+
+## Rule check FB-3
+| Rule | Result |
+|---|---|
+| AC-10 | PASS |
+| AC-11 | PASS |
+| AC-12 | PASS |
+| Shell quality (CI shellcheck) | PASS |
+
+Defects: none.
+QC_PASS FB-3
+
+## QC FB-1 re-check round 1
+Build: `git archive 2a77eab` into qa-artifacts/FB-1/qc/tree2 (no packaging/install edits included), release binary in qc/target2. Sandbox real Chrome, seed 20261124, 300 words, scenarios `controlled focus toggle` + my `fb1y` (tree2 copy only, adds plain input `q`). Logs: qc/e2e-qc3.log; base-binary replay of fb1y: qc/e2e-base3.log.
+- DEF-1 closed (harness artifact): Y1 with the toggles inside one injection (`media việt `, Ctrl+Shift, `vieejt `, Ctrl+Shift, `dduowcj ...`): c=`media việt vieejt được việt `, no `dđược`. Base binary shows the original bug on the same steps.
+- D-FB-2 (a): `media vie e` then Tab within ~15 ms/key (<400 ms): c=`media viee`, q=`` (nothing in the other field). Typing in q afterwards `việt ` ok. Note: the part left in c is the raw keys `viee`, not `viê`; the same plain-field case (Y2b, Shift+Tab from plain q mid-word) gives `viee` on the base binary too, so it is the engine's Tab handling, not this change. Held part dropped, not committed elsewhere: pass.
+- D-FB-2 (b): `media`, 800 ms, Tab: c=`media`, q=``. `vieejt`, 800 ms, Tab: c=`việt`. Pass. Cost as decided: `vie`, pause, `jt` gives `viêviệt` (letters committed after the pause cannot be changed).
+- (c): `RESULT FB-1 PASS` (44 characters), `AC-3 PASS`, `AC-4 PASS`, `AC-7`-not-run this time; `SEC-1 PASS ... 93 files, 299 journal lines, 0 hits`. `AC-2:chrome-1` `Doer` replaced 2 is the known base mismatch.
+
+| Rule | Result | Evidence |
+|---|---|---|
+| AC-1 | pass | FB-1 PASS on 2a77eab |
+| AC-2 | pass | FB-1 PASS; Y1/Y3b |
+| AC-3 | pass | AC-3 PASS; plain Y2b same as base |
+| D-FB-1 | pass | DEF-1 withdrawn; Y1 one-injection toggle gives `được` |
+| D-FB-2 | pass | Y2a nothing in other field; Y3/Y3b held text kept after pause |
+| SEC-1 | pass | scan 0 hits |
+
+QC_PASS FB-1

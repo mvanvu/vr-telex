@@ -773,6 +773,9 @@ impl Session {
                 }
             }
             (None | Some(CONTEXT_IFACE), "FocusIn") => {
+                // Held letters are dropped here too: the pause must not put
+                // them into the newly focused field.
+                self.stop_waiting(number);
                 ime.focus_in(id);
                 if let Some(context) = self.contexts.get_mut(&number) {
                     // Another field: its first report says where its cursor is.

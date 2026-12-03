@@ -285,7 +285,7 @@ Data-loss cases have a test each: drop on FocusOut/Reset (`letters_held…`, `�
 | red tree of the old code | round-2 notes (`git archive` base) | same method in r1/red |
 | e2e of a controlled field | tests/e2e/run.sh `controlled` | extended in place |
 
-## Rule compliance
+## Fix round 1 rule table (superseded by the Rule compliance table of Quick pass 1 below)
 | Rule | Status | Evidence |
 |---|---|---|
 | AC-1 | pass | e2e r1 `FB-1 PASS controlled input holds the 44 characters typed, each once`; protocol `a_controlled_field_that_holds_vietnamese_text_gets_each_letter_once`, `a_field_that_takes_the_preedit_into_its_text_gets_each_letter_once` |
@@ -321,5 +321,60 @@ Decisions (rows not taken by the checker): D-FB-1 pass (detect + hide + hold, pl
 
 Guard output: `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings` → exit 0.
 Skills loaded: ai-dev-team:implementation (fix mode).
+
+(fix round 1 ended DONE FB-1)
+
+## Quick pass 1 (review re-check: FocusIn without FocusOut)
+### Progress
+- read: coordinator brief + 05_review_FB-1.md re-check; copies of ime.rs, session.rs, protocol.rs, taken.rs in qa-artifacts/FB-1/r1/qp1
+- red: protocol `a_focus_in_without_a_focus_out_drops_the_held_letters` (pause 150 ms) → `left: [Commit("edia")] right: []`; ime-core `a_focus_in_without_a_focus_out_drops_the_held_letters` → FAILED (taken.rs:319, still holding)
+- code: ime.rs `Ime::focus_in` drops held letters (`forget_word`, zeroize) when `takes_preedit`, then the existing empty-word branch clears `takes_preedit`/`reports_preedit`; session.rs FocusIn calls `stop_waiting(number)` first
+- green: `cargo test -p ime-core --locked` all ok (taken 14/14); `cargo test -p fe-ibus --locked` all ok (protocol 33/33)
+- guard through run-heavy.sh → exit 0 (qa-artifacts/FB-1/r1/qp1/guard.log)
+
+### Finding (review re-check, minor) — fixed
+- Change: FocusIn without a FocusOut first is treated as another field: the pause timer of that context is stopped and the letters held back in a field that took the preedit are dropped, never committed; the new focus starts without hold (preedit again). Behaviour changes only there; FocusIn with no held word is as before.
+- Tests: protocol `a_focus_in_without_a_focus_out_drops_the_held_letters` (no CommitText in the FocusIn answer nor after 4× the pause; next word gets a preedit) red → green; ime-core `a_focus_in_without_a_focus_out_drops_the_held_letters` red → green.
+- Files: crates/ime-core/src/ime.rs, crates/fe-ibus/src/session.rs, crates/fe-ibus/tests/protocol.rs, crates/ime-core/tests/taken.rs (rustfmt on these 4 only).
+- No e2e (per brief). Not mine: commit e285e98 (packaging/**).
+
+### Commands (quick pass 1, trimmed)
+- `cargo test -p fe-ibus --locked --test protocol a_focus_in_without` (before fix) → `FAILED. 0 passed; 1 failed` `left: [Commit("edia")]`
+- `cargo test -p ime-core --locked --test taken a_focus_in_without` (before fix) → `FAILED. 0 passed; 1 failed`
+- `cargo test -p ime-core --locked` → every `test result: ok` (taken 14 passed)
+- `cargo test -p fe-ibus --locked` → every `test result: ok` (protocol 33 passed, 2.45 s)
+- `run-heavy.sh sh -c 'cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings'` → exit 0
+
+## Rule compliance
+| Rule | Status | Evidence |
+|---|---|---|
+| AC-1 | pass | unchanged since fix round 1 (e2e r1 FB-1 PASS 44 chars); new FocusIn test keeps the field's letters once |
+| AC-2 | pass | taken.rs / protocol Telex tests all green (taken 14, protocol 33) |
+| AC-3 | pass | change only when `takes_preedit`; all fe-ibus and ime-core tests green (plain, Hold, Surrounding, address, password) |
+| AC-4 | pass | protocol + ime-core `a_focus_in_without_a_focus_out_drops_the_held_letters` red → green |
+| SEC-1 | pass | no logging added |
+| SEC-2 | pass | dropped letters wiped via `forget_word` (zeroize) |
+| SEC-4 | pass | no text stored; offsets only |
+| BASE-10 | pass | related crates only (fe-ibus, ime-core) per brief |
+| BASE-11 | pass | nothing staged/committed |
+| BASE-14 | pass | no sleep loops; runs finished in the foreground limit |
+| BASE-15 | pass | nothing started that outlives the commands |
+| BASE-16 | pass | reused `stop_waiting`, `forget_word` |
+| BASE-17 | pass | no dependency or tool change |
+| BASE-18 | pass | no sub-agents |
+| BASE-19 | pass | progress lines under Quick pass 1 |
+| BASE-24 | pass | nothing staged |
+| BASE-25 | pass | guard exactly as written → exit 0 |
+| BASE-38 | pass | rustfmt on the 4 changed files only |
+| BASE-51 | pass | copies of the 4 files in qa-artifacts/FB-1/r1/qp1 before editing; no mutation needed (tests written before the fix) |
+| BASE-54 | pass | guard log in qa-artifacts/FB-1/r1/qp1 |
+| COST-8 | pass | Edit tool for code |
+| COST-9 | pass | nothing left running |
+| COST-26 | pass | related tests only, no workspace or e2e run |
+| COST-31 | pass | self-review: FocusIn path is the only behaviour change; `focus_in` with no held word untouched |
+n-a: BASE-1, BASE-2, BASE-3, BASE-4, BASE-5, BASE-6, BASE-7, BASE-8, BASE-9, BASE-12, BASE-13, BASE-20, BASE-21, BASE-22, BASE-23, BASE-26, BASE-27, BASE-28, BASE-29, BASE-30, BASE-31, BASE-32, BASE-33, BASE-34, BASE-35, BASE-36, BASE-37, BASE-39, BASE-40, BASE-41, BASE-42, BASE-43, BASE-44, BASE-45, BASE-46, BASE-47, BASE-48, BASE-49, BASE-50, BASE-52, BASE-53, BASE-55 (not exercised: no commit, no dependency, no UI, no denial, no live-app replay per brief) · COST-1, COST-2, COST-3, COST-4, COST-5, COST-6, COST-7, COST-10, COST-11, COST-12, COST-13, COST-14, COST-15, COST-16, COST-17, COST-18, COST-19, COST-20, COST-21, COST-22, COST-23, COST-24, COST-25, COST-27, COST-28, COST-29, COST-30, COST-32, COST-33, COST-34, COST-35, COST-36, COST-37, COST-38, COST-39 (not exercised by this pass)
+
+Decisions: D-FB-2 pass (held letters never reach another field, now also on FocusIn); D35 pass.
+Guard output: `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings` → exit 0.
 
 DONE FB-1

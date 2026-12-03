@@ -406,6 +406,12 @@ impl Ime {
             ctx.tap.reset();
             // A new focus starts a new run of words.
             ctx.last = Lang::Unknown;
+            // Without a `FocusOut` first, letters still held back belong to
+            // the field that had the focus: dropped as there (D-FB-2).
+            if ctx.takes_preedit {
+                ctx.overflowed = false;
+                ctx.forget_word();
+            }
             if ctx.composer.is_empty() {
                 ctx.takes_preedit = false;
                 ctx.reports_preedit = false;

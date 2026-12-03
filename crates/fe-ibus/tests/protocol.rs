@@ -1157,3 +1157,25 @@ fn a_controlled_field_that_holds_vietnamese_text_gets_each_letter_once() {
         assert_eq!(space.before, [Seen::Commit("việt".into())]);
     });
 }
+
+/// D-FB-2, defensively: a `FocusIn` that comes without a `FocusOut` first is
+/// another field too. The letters held back in the old one are dropped, and
+/// the pause commits nothing into the new one.
+#[test]
+fn a_focus_in_without_a_focus_out_drops_the_held_letters() {
+    block_on(async {
+        let pause = Duration::from_millis(150);
+        let bus = Bus::start_with(|config| config.limits.held_commit_pause = pause).await;
+        let mut shell = bus.greeted().await;
+        let path = shell_field(&mut shell, "", 0).await;
+        take_first_letter(&mut shell, &path, "media", "m").await;
+        let focus = shell.context(&path, "FocusIn", &()).await.ok();
+        assert_eq!(commits(&focus.before), Vec::<&Seen>::new());
+        assert_eq!(
+            commits(&shell.unasked(pause * 4).await),
+            Vec::<&Seen>::new()
+        );
+        // The new field is not held: its word gets a preedit.
+        assert_eq!(shell.type_letters(&path, "vi").await, [preedit("vi")]);
+    });
+}
