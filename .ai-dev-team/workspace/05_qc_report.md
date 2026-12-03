@@ -92,3 +92,16 @@ Build: `git archive 2a77eab` into qa-artifacts/FB-1/qc/tree2 (no packaging/insta
 | SEC-1 | pass | scan 0 hits |
 
 QC_PASS FB-1
+
+## QC FB-3 re-check round 1 (commit 5ccab5f)
+- setup_remove_without_backup, uninstall_without_backup: PASS (2 scenarios, 0 failed; logs qa-artifacts/FB-3/qc/run2/).
+- Both print, per key, "GNOME's input-source switch shortcut <key> is still off; set it in Settings > Keyboard > Keyboard Shortcuts > Typing, or run: gsettings reset org.gnome.desktop.wm.keybindings <key>"; checks "left off (no value to restore)" prove nothing is reset automatically.
+- CI shellcheck commands: both rc 0.
+
+## Rule check FB-3 (re-check)
+| Rule | Result |
+|---|---|
+| AC-11 (no-backup warning, no auto reset) | PASS |
+| Shell quality (CI shellcheck) | PASS |
+
+QC_PASS FB-3

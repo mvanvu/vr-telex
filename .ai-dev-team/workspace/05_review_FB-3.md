@@ -61,3 +61,25 @@ Checked, no finding:
 - decisions.md § D-FB-3 — read
 
 REVIEW_FAIL FB-3
+
+## Re-check round 1 (commit 5ccab5f, diff only)
+
+Verdict: APPROVED
+
+- Finding 1 [major] remove without a backup — fixed. In `remove_without_backup` (packaging/common.sh:1568-1575), each `SWITCH_KEYS` key that reads `@as []` gets a warning naming the key, the Settings > Keyboard > Keyboard Shortcuts > Typing path and `gsettings reset org.gnome.desktop.wm.keybindings <key>`. Nothing is reset automatically. A failed `gs_get` inside `[ ]` does not trip `set -e`, and `|| continue` skips the key. An install made before FB-3 has the binding still set, so it gets no warning. Test: `t_setup_remove_without_backup` (run.sh:1825-1833) checks both keys stay off, each warning, each reset command and the Settings path. Dev notes show it red, then green, and the full suite at 61/0.
+- Finding 2 [minor] check names — fixed. No `same_kf` line still says "byte"; the remaining "byte for byte" check (line 286) uses a real `cmp` on .xinputrc.
+- Finding 3 [minor] README — fixed with wording only, as the leader chose. README.md:189-194 says an xkb `grp:` toggle is not changed and still switches layouts, and that `grp:ctrl_shift_toggle` competes with Ctrl+Shift. "This is the only VI/EN switch" in the Usage table is now qualified by that paragraph.
+- Nothing new found.
+
+| Rule | Status | Evidence |
+|---|---|---|
+| AC-10 | pass | unchanged this round |
+| AC-11 | pass | unchanged; the no-backup path now tells the user how to get the shortcuts back (common.sh:1568-1575, run.sh:1825-1833) |
+| AC-12 | pass | README.md:189-194 states the `grp:` toggle limit |
+| D-FB-3 | pass | no new gsettings write; the no-backup path only reads |
+| BASE-2 / BASE-6 / BASE-9 / BASE-16 | pass | warning only, no eval; the comment says why; reuses `gs_get`, `SWITCH_KEYS`, `SWITCH_OFF`, `KB_SCHEMA` |
+| Code checklist | pass | the major is fixed with a test; both minors are fixed |
+
+Files read this round: packaging/common.sh (diff), tests/install/run.sh (diff), README.md (diff), .ai-dev-team/workspace/04_dev_FB-3.md (fix-round section). Skipped: 02_tasks.md (board), 05_review_FB-3.md (this report).
+
+REVIEW_PASS FB-3
