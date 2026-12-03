@@ -47,8 +47,9 @@ main() {
   for f in vr-telex.gpg vr-telex.sources; do
     want=$(awk -v n="$f" 'NF == 2 && $2 == n { print $1 }' "$tmp/SHA256SUMS")
     got=$(sha256sum <"$tmp/$f")
-    [ -n "$want" ] && [ "$want" = "${got%% *}" ] ||
+    if [ -z "$want" ] || [ "$want" != "${got%% *}" ]; then
       die "$f does not match the signed SHA256SUMS; nothing was changed."
+    fi
   done
 
   sudo install -m 0644 "$tmp/vr-telex.gpg" /usr/share/keyrings/vr-telex.gpg

@@ -589,18 +589,18 @@ refuse() {
 }
 case "${1:-}" in
 install)
-  [ "$#" = 5 ] && [ "$2" = -m ] || refuse "$@"
+  if ! { [ "$#" = 5 ] && [ "$2" = -m ]; }; then refuse "$@"; fi
   case $5 in /usr/share/keyrings/vr-telex.gpg | /etc/apt/sources.list.d/vr-telex.sources) ;; *) refuse "$@" ;; esac
   say "sudo install -m $3 ${4##*/} $5"
   exec /usr/bin/install -m "$3" "$4" "$STUB_ROOT$5"
   ;;
 test)
-  [ "$#" = 3 ] && [ "$2" = -s ] && [ "$3" = /etc/apt/sources.list.d/vr-telex.sources ] || refuse "$@"
+  if ! { [ "$#" = 3 ] && [ "$2" = -s ] && [ "$3" = /etc/apt/sources.list.d/vr-telex.sources ]; }; then refuse "$@"; fi
   say "sudo $*"
   exec /usr/bin/test -s "$STUB_ROOT$3"
   ;;
 cmp)
-  [ "$#" = 5 ] && [ "$2" = -s ] && [ "$3" = -- ] && [ "$4" = /etc/apt/sources.list.d/vr-telex.sources ] || refuse "$@"
+  if ! { [ "$#" = 5 ] && [ "$2" = -s ] && [ "$3" = -- ] && [ "$4" = /etc/apt/sources.list.d/vr-telex.sources ]; }; then refuse "$@"; fi
   say "sudo cmp -s -- $4 ${5##*/}"
   exec /usr/bin/cmp -s -- "$STUB_ROOT$4" "$5"
   ;;
