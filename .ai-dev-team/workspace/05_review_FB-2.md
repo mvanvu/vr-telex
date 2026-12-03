@@ -59,3 +59,20 @@ Checked and fine:
 - packaging/get/vr-telex-install.sh — read (SHA256SUMS parsing and get(), callee contract)
 
 REVIEW_FAIL FB-2
+
+## Re-check round 1
+Diff: commit 52bce33, `packaging/get/vr-telex-apt.sh`, `tests/apt/run.sh`, `README.md` (`git status` shows these files are clean against the commit).
+
+- SC2016 blocker: fixed. The two stubs are now quoted heredocs, and the three regexes use `[$]` instead of `\$`. In ERE `[$]` still matches a literal `$`, and each of the three regexes still matches release.yml (grep -c = 1 each). The CI commands from test.yml:44-47, run on the working tree, give `shellcheck -x …` rc=0 and `shellcheck -x -S warning -e SC2034,SC2174 packaging/common.sh` rc=0. `dash -n vr-telex-apt.sh` is ok.
+- Silent download exit: fixed. vr-telex-apt.sh:24-26 now has `wget … || die "could not download $url/$f; nothing was changed."`, and `die` writes to stderr and exits 1. The EXIT trap still removes the temp dir. `stops_at_download` now asserts the message.
+- Leftover key/source after an `apt update` failure: fixed. vr-telex-apt.sh:29-30 now says the update failed and gives the exact `sudo rm` undo, and the README "Install with apt" section has the same text. `stops_at_update` asserts both messages.
+- New in this diff: nothing found. `die` is defined before `main`, so a truncated download still only defines functions and runs nothing. The root refusal is the same check written as `[ … != 0 ] || die`.
+
+| Rule | Result | Evidence |
+|---|---|---|
+| BASE-17 / lint evidence | pass | CI shellcheck commands rc=0 (rerun here) |
+| AC-6c | pass | script steps and order unchanged; failures now print a message; tests/apt step checks unchanged |
+| AC-9 | pass | README section extended; tests/apt asserts the new messages |
+| SEC (no env redirects URLs) | pass | `url` is still a literal; the `for f` loop uses fixed names |
+
+REVIEW_PASS FB-2

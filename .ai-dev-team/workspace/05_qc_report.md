@@ -20,3 +20,15 @@ CI (test.yml l.44-46 and release.yml l.70) runs `shellcheck -x` with no `-S`, so
 | Shell quality | FAIL | CI shellcheck exits 1: 5 x SC2016 in tests/apt/run.sh (D1); dash -n ok |
 
 QC_FAIL FB-2
+
+## QC FB-2 re-check round 1 (commit 52bce33)
+- CI shellcheck (test.yml:44-46): both commands rc 0, no findings -> D1 closed.
+- `tests/apt/run.sh` via run-heavy: rc 0, PASS, 98 ok, 0 FAIL (qc/apt2.log). New asserts present and ok: "a failed download stops ... says so and that nothing changed" and "a failed apt update stops ... and says how to fix or undo it".
+
+| Rule | Result | Evidence |
+|---|---|---|
+| Shell quality (CI shellcheck) | pass | rc 0 on both CI commands |
+| AC-6 / AC-6c (failure messages) | pass | apt2.log lines 87-88 |
+| AC-5, AC-7, AC-8, AC-9 | pass | unchanged; tests/apt 98 ok |
+
+QC_PASS FB-2
