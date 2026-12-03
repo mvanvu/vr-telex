@@ -95,3 +95,26 @@ New in the diff:
 crates/fe-ibus/src/lib.rs, crates/fe-ibus/src/session.rs, crates/fe-ibus/tests/common/mod.rs, crates/fe-ibus/tests/protocol.rs (new tests), crates/fe-ibus/tests/security.rs:385-395 (Limits literal), crates/ime-core/src/ime.rs, crates/ime-core/src/shared.rs, tests/e2e/run.sh, tests/e2e/README.md — read; crates/ime-core/tests/taken.rs — skipped (covered by the notes' red/green evidence; the engine paths were read in ime.rs); team files (01_spec, 02_tasks, 05_qc_report, decisions, 04_dev notes §Fix round 1) — notes and D-FB-2 read, the rest skipped (not code).
 
 REVIEW_PASS FB-1
+
+## Re-check quick pass 1 (commit 5fbd70b)
+Verdict: APPROVED. The round-1 FocusIn finding (minor) is fixed.
+- crates/fe-ibus/src/session.rs FocusIn: `stop_waiting(number)` runs before `ime.focus_in`, so no pause commit can follow a FocusIn.
+- crates/ime-core/src/ime.rs `Ime::focus_in`: when `takes_preedit` is set, the held letters are dropped (`forget_word` → zeroize); the existing empty-word branch then clears `takes_preedit` and `reports_preedit`, and the new field gets a preedit again. Nothing is committed, so nothing can land in the new field. A FocusIn after a normal FocusOut finds `takes_preedit` already false and is unchanged; the in-place undo path (`reports_preedit`, `takes_preedit` false) is untouched.
+- Tests: protocol and ime-core `a_focus_in_without_a_focus_out_drops_the_held_letters` are red before the fix (`Commit("edia")`) and green after; no CommitText in the answer or within 4× the pause.
+- Nothing new found. `overflowed` is reset along with the word, which matches `end_word_on_leave`.
+
+### Rule check FB-1 (quick pass 1)
+| Rule | Result | Evidence |
+|---|---|---|
+| D-FB-2 | pass | held letters never committed on FocusIn/FocusOut/Reset; timer stopped on all three |
+| D35 | pass | no DeleteSurroundingText |
+| AC-3 | pass | change only when `takes_preedit`; other FocusIn paths unchanged |
+| AC-4 | pass | two red → green tests (notes, Quick pass 1) |
+| SEC-1 / SEC-2 / SEC-4 | pass | no logging; dropped letters zeroized; no text stored |
+| (a) leak | pass | FocusIn path closed |
+| forbid(unsafe_code) | pass | unchanged |
+
+### Files read (quick pass 1)
+crates/fe-ibus/src/session.rs, crates/ime-core/src/ime.rs, crates/fe-ibus/tests/protocol.rs, crates/ime-core/tests/taken.rs — read (diff); team files (02_tasks, 04_dev notes, 05_qc_report) — notes § Quick pass 1 read, the rest skipped (not code).
+
+REVIEW_PASS FB-1
