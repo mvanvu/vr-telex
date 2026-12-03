@@ -9,16 +9,29 @@
 # together with its keyring (/usr/share/keyrings/vr-telex.gpg, a package file;
 # see postrm): a source left behind without its key makes every `apt update`
 # fail. An existing file is never replaced, so a local edit ("Enabled: no")
-# stays. DPKG_ROOT is dpkg's --root/--instdir, empty on a normal install.
+# stays; the copy vr-telex-apt.sh places before the install (README > Install
+# with apt) is the same bytes as the packaged one and is taken over as it is.
+# An empty regular file holds no setting, only what a failed download by hand
+# (`sudo wget -qO <file> <url>`) leaves, so it is written like a missing one.
+# DPKG_ROOT is dpkg's --root/--instdir, empty on a normal install.
 set -e
 
 SOURCE_TEMPLATE="$DPKG_ROOT/usr/share/vr-telex/vr-telex.sources"
 SOURCE_DIR="$DPKG_ROOT/etc/apt/sources.list.d"
 SOURCE_FILE="$SOURCE_DIR/vr-telex.sources"
 
+write_source=
+if [ -L "$SOURCE_FILE" ]; then
+  :
+elif [ ! -e "$SOURCE_FILE" ]; then
+  write_source=1
+elif [ -f "$SOURCE_FILE" ] && [ ! -s "$SOURCE_FILE" ]; then
+  write_source=1
+fi
+
 case "$1" in
 configure)
-  if [ ! -e "$SOURCE_FILE" ] && [ ! -L "$SOURCE_FILE" ]; then
+  if [ -n "$write_source" ]; then
     mkdir -p "$SOURCE_DIR"
     # apt ignores *.dpkg-new silently, so a reader never sees a partial file.
     # A leftover one is removed first: cp would write through a symlink.

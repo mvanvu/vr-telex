@@ -22,6 +22,9 @@
 # "apt upgrade picks up the new release" is shown with apt-get -s upgrade
 # against a dpkg status file in the throwaway root that lists the older
 # version as installed (and the newest version's dependencies as present).
+# README > Install with apt (packaging/get/vr-telex-apt.sh) runs on a clean
+# throwaway root: apt-get installs a stand-in with the real maintainer
+# scripts through dpkg --root as the current user (see new_aptroot).
 #
 #   VR_TELEX_APT_KEEP=1   keep the temp dir (path printed at the end)
 set -euo pipefail
@@ -50,7 +53,7 @@ die() {
   exit 1
 }
 
-for tool in dpkg-deb apt-ftparchive apt-get apt-cache gpg gpgv gpgconf gzip cmp python3; do
+for tool in dpkg dpkg-deb dpkg-query apt-ftparchive apt-get apt-cache gpg gpgv gpgconf gzip cmp python3 wget; do
   command -v "$tool" >/dev/null || die "$tool not found"
 done
 [ -f "$BUILD" ] || die "missing $BUILD"
@@ -315,17 +318,25 @@ read -r -t 20 -u "$HTTP_FD" HTTP_PORT || true
 LOCAL_BASE="http://127.0.0.1:$HTTP_PORT"
 
 # --- apt-get in a throwaway root ----------------------------------------------
-APTROOT="$TMP/aptroot"
-mkdir -p "$APTROOT"/etc/apt/{apt.conf.d,sources.list.d,trusted.gpg.d,preferences.d} \
-  "$APTROOT"/var/lib/apt/lists/partial "$APTROOT"/var/cache/apt/archives/partial \
-  "$APTROOT"/var/lib/dpkg "$APTROOT"/var/log/apt "$TMP/download"
-: >"$APTROOT/etc/apt/sources.list"
-: >"$APTROOT/var/lib/dpkg/status"
-cat >"$APTROOT/etc/apt/apt.conf" <<EOF
-Dir "$APTROOT/";
-Dir::State::status "$APTROOT/var/lib/dpkg/status";
-Dir::Etc::Parts "$APTROOT/etc/apt/apt.conf.d";
+# apt-get install runs dpkg through a wrapper that installs into the same
+# root as the current user (--force-not-root) and runs the maintainer scripts
+# with DPKG_ROOT set to it instead of chroot (--force-script-chrootless).
+new_aptroot() { # new_aptroot <dir>: an empty system (no sources, keys or packages)
+  rm -rf -- "$1" "$1.dpkg"
+  mkdir -p "$1"/etc/apt/{apt.conf.d,sources.list.d,trusted.gpg.d,preferences.d} \
+    "$1"/var/lib/apt/lists/partial "$1"/var/cache/apt/archives/partial \
+    "$1"/var/lib/dpkg/{info,updates,triggers} "$1"/var/log/apt "$1"/usr/share/keyrings
+  : >"$1/etc/apt/sources.list"
+  : >"$1/var/lib/dpkg/status"
+  printf '#!/bin/sh\nexec dpkg --root="%s" --admindir="%s/var/lib/dpkg" --force-not-root --force-script-chrootless --log=/dev/null "$@"\n' \
+    "$1" "$1" >"$1.dpkg"
+  chmod 755 "$1.dpkg"
+  cat >"$1/etc/apt/apt.conf" <<EOF
+Dir "$1/";
+Dir::State::status "$1/var/lib/dpkg/status";
+Dir::Etc::Parts "$1/etc/apt/apt.conf.d";
 Dir::Bin::Methods "/usr/lib/apt/methods";
+Dir::Bin::dpkg "$1.dpkg";
 APT::Architecture "amd64";
 APT::Architectures { "amd64"; };
 Debug::NoLocking "true";
@@ -333,6 +344,10 @@ APT::Sandbox::User "$(id -un)";
 Acquire::http::Proxy "DIRECT";
 Acquire::Retries "0";
 EOF
+}
+APTROOT="$TMP/aptroot"
+new_aptroot "$APTROOT"
+mkdir -p "$TMP/download"
 # No proxy from the environment: the server is on 127.0.0.1.
 apt_() {
   env -u http_proxy -u HTTP_PROXY -u https_proxy -u HTTPS_PROXY -u all_proxy -u ALL_PROXY \
@@ -477,6 +492,217 @@ deb_refused() {
     [ ! -e "$TMP/download/$NEW_NAME" ]
 }
 check "a .deb changed after signing is refused at download (hash mismatch)" deb_refused
+
+# --- README > Install with apt: packaging/get/vr-telex-apt.sh on a clean system ---
+# The script runs as `wget -qO- …/vr-telex-apt.sh | sh` runs it (sh reading it
+# on stdin), under env -i, with stubs first on PATH: wget fetches from the
+# local server instead of github.com, sudo runs only `install -m 0644 <file>
+# <the two system paths>` (into a clean throwaway root) and `apt update` /
+# `apt install -y vr-telex` (apt-get in that root), vr-telex-setup records
+# that it ran. Every call is logged. The release publishes the keyring and
+# the source the package carries (release.yml: packaging/deb/vr-telex.gpg,
+# packaging/deb/vr-telex.sources, the files tests/deb finds in the real
+# package); here the package is a stand-in with the real maintainer scripts
+# and the test's keyring and source in the packaged paths, and the release
+# serves the same two files.
+APT_SH="$REPO/packaging/get/vr-telex-apt.sh"
+APT_SH_URL="$GITHUB_BASE${DOWNLOAD_PATH}vr-telex-apt.sh"
+readme_section() { # the "### Install with apt" section of README.md
+  awk '/^### / { s = ($0 == "### Install with apt") } s' "$REPO/README.md"
+}
+check "README has an \"Install with apt\" section" test -n "$(readme_section)"
+line_in_section() { grep -qxF -- "wget -qO- $APT_SH_URL | sh" <<<"$(readme_section)"; }
+check "  ... with the one line: wget -qO- $APT_SH_URL | sh" line_in_section
+check "  ... naming the release key's fingerprint" grep -qF 2C30E91F97E5A566BEFF373736C30B9165329B85 <<<"$(readme_section)"
+check "vr-telex-apt.sh parses with sh -n" sh -n "$APT_SH"
+
+CLEAN="$TMP/clean"
+APTROOT=$CLEAN
+FULL_VER=0.0.3-1
+FULL_NAME=${PKG}_${FULL_VER}_amd64.deb
+# The package's source as the test serves and packages it: host and keyring
+# path swapped into the clean root, nothing else.
+TEST_SOURCES="$TMP/vr-telex.sources"
+sed -e "s|^URIs: $GITHUB_BASE/|URIs: $LOCAL_BASE/|" -e "s|^Signed-By: .*|Signed-By: $CLEAN/usr/share/keyrings/vr-telex.gpg|" \
+  "$SOURCES" >"$TEST_SOURCES"
+full_deb() { # stand-in with the package's keyring, source template and maintainer scripts
+  local root="$TMP/pkgroot-full"
+  mkdir -p "$root/DEBIAN" "$root/usr/share/keyrings" "$root/usr/share/vr-telex" "$root/usr/share/doc/$PKG"
+  printf 'Package: %s\nVersion: %s\nArchitecture: amd64\nMaintainer: test <https://example.invalid>\nDescription: apt install test stand-in\n' \
+    "$PKG" "$FULL_VER" >"$root/DEBIAN/control"
+  install -m 755 "$REPO/packaging/deb/postinst" "$REPO/packaging/deb/prerm" "$REPO/packaging/deb/postrm" "$root/DEBIAN/"
+  install -m 644 "$KEYRING" "$root/usr/share/keyrings/vr-telex.gpg"
+  install -m 644 "$TEST_SOURCES" "$root/usr/share/vr-telex/vr-telex.sources"
+  printf '%s %s\n' "$PKG" "$FULL_VER" >"$root/usr/share/doc/$PKG/VERSION"
+  dpkg-deb --root-owner-group -Zgzip -b "$root" "$1" >/dev/null
+}
+mkdir -p "$WWW/rel-apt"
+full_deb "$WWW/rel-apt/$FULL_NAME"
+check "build script writes the repository for the apt-install release" \
+  build "$TMP/build-apt.log" "$WWW/rel-apt/$FULL_NAME" "$WWW/rel-apt"
+cp "$KEYRING" "$WWW/rel-apt/vr-telex.gpg"
+cp "$TEST_SOURCES" "$WWW/rel-apt/vr-telex.sources"
+cp "$APT_SH" "$WWW/rel-apt/vr-telex-apt.sh"
+publish rel-apt
+release_copy() { # release_copy <name>: a copy of rel-apt, published
+  rm -rf "${WWW:?}/$1"
+  cp -a "$WWW/rel-apt" "$WWW/$1"
+  publish "$1"
+}
+
+STUBS="$TMP/stubs"
+ROOT_STUBS="$TMP/stubs-root"
+mkdir -p "$STUBS" "$ROOT_STUBS" "$TMP/home"
+WGET=$(command -v wget)
+cat >"$STUBS/sudo" <<'EOF'
+#!/usr/bin/env bash
+set -u
+say() { printf '%s\n' "$*" >>"$STUB_STEPS"; }
+refuse() {
+  say "sudo $* (refused)"
+  exit 2
+}
+case "${1:-}" in
+install)
+  [ "$#" = 5 ] && [ "$2" = -m ] || refuse "$@"
+  case $5 in /usr/share/keyrings/vr-telex.gpg | /etc/apt/sources.list.d/vr-telex.sources) ;; *) refuse "$@" ;; esac
+  say "sudo install -m $3 ${4##*/} $5"
+  exec /usr/bin/install -m "$3" "$4" "$STUB_ROOT$5"
+  ;;
+apt)
+  case "${*:2}" in
+  update | "install -y vr-telex")
+    say "sudo $*"
+    exec apt-get "${@:2}"
+    ;;
+  esac
+  ;;
+esac
+refuse "$@"
+EOF
+cat >"$STUBS/wget" <<EOF
+#!/usr/bin/env bash
+set -u
+if [ "\$#" = 3 ] && [ "\$1" = -qO ] && [[ \$3 == "\$STUB_URL"* ]]; then
+  printf 'wget %s\n' "\$3" >>"\$STUB_STEPS"
+  exec "$WGET" -qO "\$2" "\$STUB_LOCAL\${3#"\$STUB_GITHUB"}"
+fi
+printf 'wget %s (refused)\n' "\$*" >>"\$STUB_STEPS"
+exit 2
+EOF
+cat >"$STUBS/vr-telex-setup" <<'EOF'
+#!/bin/sh
+printf 'vr-telex-setup%s package: %s\n' "${*:+ $*}" \
+  "$(dpkg-query --admindir="$STUB_ROOT/var/lib/dpkg" -W -f '${Status} ${Version}' vr-telex 2>/dev/null)" >>"$STUB_STEPS"
+EOF
+# apt or apt-get without sudo would read this machine's apt state: refused.
+printf '#!/bin/sh\necho "apt $* (refused: no sudo)" >>"$STUB_STEPS"\nexit 2\n' >"$STUBS/apt"
+printf '#!/bin/sh\n[ "$1" = -u ] && echo 0 && exit 0\nexec /usr/bin/id "$@"\n' >"$ROOT_STUBS/id"
+chmod 755 "$STUBS"/* "$ROOT_STUBS"/*
+
+STEPS="$TMP/apt-sh-steps.log"
+APT_SH_OUT="$TMP/apt-sh.out"
+SCRIPT_TMP="$TMP/script-tmp"
+run_apt_sh() { # run_apt_sh [stub dir first on PATH]: the script as `wget -qO- … | sh` runs it
+  : >"$STEPS"
+  rm -rf "$SCRIPT_TMP"
+  mkdir -p "$SCRIPT_TMP"
+  env -i HOME="$TMP/home" PATH="${1:+$1:}$STUBS:/usr/bin:/bin" TMPDIR="$SCRIPT_TMP" LANG=C.UTF-8 \
+    APT_CONFIG="$CLEAN/etc/apt/apt.conf" STUB_ROOT="$CLEAN" STUB_STEPS="$STEPS" \
+    STUB_URL="$GITHUB_BASE$DOWNLOAD_PATH" STUB_GITHUB="$GITHUB_BASE" STUB_LOCAL="$LOCAL_BASE" \
+    sh <"$APT_SH" >"$APT_SH_OUT" 2>&1
+}
+installed_version() { dpkg-query --admindir="$CLEAN/var/lib/dpkg" -W -f '${Status} ${Version}' "$PKG" 2>/dev/null; }
+installed_ok() { test "$(installed_version)" = "install ok installed $FULL_VER"; }
+expected_steps() {
+  printf 'wget %s\n' "$GITHUB_BASE${DOWNLOAD_PATH}vr-telex.gpg" "$GITHUB_BASE${DOWNLOAD_PATH}vr-telex.sources"
+  printf 'sudo install -m 0644 vr-telex.gpg /usr/share/keyrings/vr-telex.gpg\n'
+  printf 'sudo install -m 0644 vr-telex.sources /etc/apt/sources.list.d/vr-telex.sources\n'
+  printf 'sudo apt update\nsudo apt install -y %s\n' "$PKG"
+  printf 'vr-telex-setup package: install ok installed %s\n' "$FULL_VER"
+}
+steps_are() { test "$(cat "$STEPS")" = "$1"; }
+empty_system() { [ -z "$(find "$CLEAN/etc/apt/sources.list.d" "$CLEAN/usr/share/keyrings" -mindepth 1)" ] && [ -z "$(installed_version)" ]; }
+no_temp_left() { [ -z "$(ls -A "$SCRIPT_TMP")" ]; }
+CLEAN_SOURCE="$CLEAN/etc/apt/sources.list.d/vr-telex.sources"
+CLEAN_KEYRING="$CLEAN/usr/share/keyrings/vr-telex.gpg"
+only_file() { # only_file <dir> <name> <same as>: the dir holds just that file, with those bytes
+  [ "$(find "$1" -mindepth 1 -printf '%f\n')" = "$2" ] && cmp -s "$1/$2" "$3"
+}
+one_source_one_key() {
+  only_file "$CLEAN/etc/apt/sources.list.d" vr-telex.sources "$TEST_SOURCES" &&
+    only_file "$CLEAN/usr/share/keyrings" vr-telex.gpg "$KEYRING"
+}
+
+new_aptroot "$CLEAN"
+check "clean system: no apt source, keyring or package" empty_system
+check "vr-telex-apt.sh exits 0 on a clean system" run_apt_sh
+check "  ... downloads both files as the user, places them with sudo install -m 0644, sudo apt update, sudo apt install -y, then vr-telex-setup as the user" \
+  steps_are "$(expected_steps)"
+from_release() { served "GET /release-assets/rel-apt/vr-telex\.gpg 200" && served "GET /release-assets/rel-apt/vr-telex\.sources 200"; }
+check "  ... the keyring and source came from the latest release's assets" from_release
+check "  ... $PKG $FULL_VER is installed" installed_ok
+check "  ... and its temp dir is gone" no_temp_left
+check "one apt source and one keyring, the packaged ones" one_source_one_key
+check "  ... the source is mode 0644" test "$(stat -c %a "$CLEAN_SOURCE")" = 644
+owned_by_package() { dpkg-query --admindir="$CLEAN/var/lib/dpkg" -L "$PKG" 2>/dev/null | grep -qx /usr/share/keyrings/vr-telex.gpg; }
+check "  ... the keyring is now a file of the package (apt remove takes it away)" owned_by_package
+no_trusted_keys() { [ -z "$(find "$CLEAN/etc/apt/trusted.gpg.d" -mindepth 1)" ] && [ ! -e "$CLEAN/etc/apt/trusted.gpg" ]; }
+check "  ... used only through Signed-By (nothing in trusted.gpg.d)" no_trusted_keys
+no_dpkg_leftovers() { [ -z "$(find "$CLEAN/etc" "$CLEAN/usr" -name '*.dpkg-*')" ]; }
+check "no *.dpkg-new / -old / -dist files left" no_dpkg_leftovers
+quiet_run() { ! grep -qE '^(W|E|Err):|kept your|trying to overwrite|conffile|dpkg: (error|warning)' "$APT_SH_OUT"; }
+check "no apt warning or error, nothing about kept files, conflicts or conffiles" quiet_run
+check "the install tells the user to run vr-telex-setup" grep -q "vr-telex-setup" "$APT_SH_OUT"
+check "apt-get update after the install: no warning (no duplicate source)" update_ok "$TMP/apt-sh-update2.log"
+check "apt-cache policy: installed $FULL_VER from the repository" policy_has -qx "  Installed: $FULL_VER"
+check "running vr-telex-apt.sh again exits 0" run_apt_sh
+check "  ... still one source and one keyring" one_source_one_key
+check "  ... and $PKG still installed" installed_ok
+removes_all() {
+  apt_ apt-get remove -y "$PKG" >"$TMP/apt-remove.log" 2>&1 && [[ "$(installed_version)" != *" installed "* ]] &&
+    [ ! -e "$CLEAN_SOURCE" ] && [ ! -e "$CLEAN_KEYRING" ]
+}
+check "apt-get remove $PKG removes the source and the keyring the script placed" removes_all
+check "  ... and apt-get update still passes" update_ok "$TMP/apt-remove-update.log"
+
+new_aptroot "$CLEAN"
+refuses_root() { ! run_apt_sh "$ROOT_STUBS" && steps_are "" && empty_system && grep -q 'not root' "$APT_SH_OUT"; }
+check "vr-telex-apt.sh refuses to run as root (nothing downloaded or changed)" refuses_root
+
+# A source the user edited before installing is kept, as on upgrades.
+new_aptroot "$CLEAN"
+cp "$KEYRING" "$CLEAN_KEYRING"
+{ cat "$TEST_SOURCES" && printf '# local note\n'; } >"$CLEAN_SOURCE"
+cp "$CLEAN_SOURCE" "$TMP/edited.sources"
+edited_kept() {
+  update_ok "$TMP/edited-update.log" && apt_ apt-get install -y "$PKG" >"$TMP/edited-install.log" 2>&1 &&
+    installed_ok && cmp -s "$CLEAN_SOURCE" "$TMP/edited.sources" && grep -q "kept your" "$TMP/edited-install.log"
+}
+check "source the user placed and edited before the install: the package keeps it and says so" edited_kept
+check "  ... apt-get remove still removes it" removes_all
+
+# A failed download changes nothing: a release without vr-telex.sources.
+release_copy rel-nosource
+rm -f "$WWW/rel-nosource/vr-telex.sources"
+new_aptroot "$CLEAN"
+stops_at_download() {
+  ! run_apt_sh && steps_are "$(expected_steps | head -n 2)" && empty_system && no_temp_left
+}
+check "a failed download stops vr-telex-apt.sh before sudo (nothing placed or installed, temp dir gone)" stops_at_download
+# A failed apt update stops it before the install: a release whose keyring
+# does not verify its repository.
+release_copy rel-otherkey
+cp "$OTHER_KEYRING" "$WWW/rel-otherkey/vr-telex.gpg"
+stops_at_update() {
+  ! run_apt_sh && steps_are "$(expected_steps | head -n 5)" && [ -z "$(installed_version)" ]
+}
+check "a failed apt update stops vr-telex-apt.sh before the install (vr-telex-setup not run)" stops_at_update
+publish rel-apt
+check "  ... running it again exits 0" run_apt_sh
+check "  ... runs every step" steps_are "$(expected_steps)"
+check "  ... installs $PKG" installed_ok
+check "  ... with the packaged source and keyring" one_source_one_key
 stop_http
 
 # --- the release workflow uses this script and publishes its files -------------
@@ -484,6 +710,18 @@ WF="$REPO/.github/workflows/release.yml"
 check "release.yml runs packaging/apt/build-flat-repo.sh" grep -q 'packaging/apt/build-flat-repo.sh' "$WF"
 uploads_repo() { grep -qE '^ +files=\(.*Packages Packages\.gz Release InRelease Release\.gpg' "$WF"; }
 check "release.yml uploads Packages Packages.gz Release InRelease Release.gpg" uploads_repo
+# README > Install with apt: vr-telex-apt.sh, and the two files it downloads.
+collects_apt_files() { grep -qE '^ +(cp .*)?packaging/get/vr-telex-apt\.sh packaging/deb/vr-telex\.gpg packaging/deb/vr-telex\.sources ' "$WF"; }
+check "release.yml takes vr-telex-apt.sh from packaging/get, vr-telex.gpg and vr-telex.sources from packaging/deb" collects_apt_files
+uploads_apt_files() {
+  grep -qE '^ +files=\(.*vr-telex-apt\.sh vr-telex\.gpg vr-telex\.sources' "$WF" &&
+    grep -qE '^ +gh release upload "\$TAG" .*vr-telex-apt\.sh vr-telex\.gpg vr-telex\.sources' "$WF"
+}
+check "release.yml uploads vr-telex-apt.sh, vr-telex.gpg and vr-telex.sources (new release and re-run)" uploads_apt_files
+sums_apt_files() { grep -qE 'sha256sum -- "\$DEB" vr-telex-install\.sh vr-telex-apt\.sh vr-telex\.gpg vr-telex\.sources >SHA256SUMS' "$WF"; }
+check "release.yml lists them in the signed SHA256SUMS" sums_apt_files
+checks_keyring() { grep -qE 'cmp -s -- "\$PINNED" "\$REL/vr-telex\.gpg"' "$WF"; }
+check "release.yml checks the published keyring is the pinned release key" checks_keyring
 
 echo
 if [ "$FAILS" -ne 0 ]; then

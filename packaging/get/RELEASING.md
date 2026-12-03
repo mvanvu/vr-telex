@@ -6,9 +6,18 @@ the same file as `/usr/bin/vr-telex-update`. It downloads from
 
 - `vr-telex_<version>-1_amd64.deb`
 - `vr-telex-install.sh`
-- `SHA256SUMS` (both files above) and `SHA256SUMS.asc` (detached, armored signature)
+- `SHA256SUMS` (the .deb, the two scripts and the two apt files) and `SHA256SUMS.asc`
+  (detached, armored signature)
 
 and installs only when `SHA256SUMS.asc` verifies with the key embedded in the script.
+
+README > Install with apt uses `vr-telex-apt.sh` (`packaging/get/vr-telex-apt.sh`), which
+downloads `vr-telex.gpg` (`packaging/deb/vr-telex.gpg`, the release key) and
+`vr-telex.sources` (`packaging/deb/vr-telex.sources`) from the same place, places them
+where the package puts them, then runs `apt update`, `apt install vr-telex` and
+`vr-telex-setup`. The publish job refuses a `vr-telex.gpg` that is not the pinned key and
+either file when it differs from the copy inside the .deb, so the package takes both over
+unchanged.
 
 The package also writes the apt source `/etc/apt/sources.list.d/vr-telex.sources` (from
 `packaging/deb/vr-telex.sources`) with the key `/usr/share/keyrings/vr-telex.gpg`
@@ -30,7 +39,7 @@ each to the asset of the latest release. Only the latest version is offered.
    fingerprint is accepted) in a temp GnuPG home removed on exit, checks the signature
    with gpgv against `packaging/apt/vr-telex.asc`, builds and signs the apt repository with
    the same key (`packaging/apt/build-flat-repo.sh`, which checks both signatures with the
-   pinned key), and uploads the nine files to the GitHub Release (created as the latest
+   pinned key), and uploads the twelve files to the GitHub Release (created as the latest
    release).
 4. If the `publish` job fails, re-run only that job ("Re-run failed jobs"): it reuses the
    build job's .deb, so the files it replaces on the release keep the same hashes and apt

@@ -389,6 +389,23 @@ ln -s "$TMP/victim" "$APT_SOURCE.dpkg-new"
 check "postinst over a planted .dpkg-new symlink exits 0" run_script postinst configure
 check "  ... writes nothing through the symlink" test "$(cat "$TMP/victim")" = victim
 check "  ... and still writes the packaged source" source_is_packaged
+# README > Install with apt: vr-telex-apt.sh places the source before the
+# package, byte-identical to the packaged one (the release asset is
+# packaging/deb/vr-telex.sources), and postinst takes it over silently.
+no_kept_message() { ! grep -q "kept your" "$TMP/script.out"; }
+new_root
+cp "$SOURCES_FILE" "$APT_SOURCE"
+chmod 644 "$APT_SOURCE"
+check "hand-placed source identical to the packaged one: postinst configure exits 0" run_script postinst configure
+check "  ... the source is the packaged one" source_is_packaged
+check "  ... and postinst does not say it kept a file" no_kept_message
+check "  ... postrm remove deletes it" runs_then ! -e "$APT_SOURCE" -- postrm remove
+# A failed download by hand (`sudo wget -qO <file> <url>`) leaves an empty file.
+new_root
+: >"$APT_SOURCE"
+check "empty source (a failed download): postinst configure exits 0" run_script postinst configure
+check "  ... postinst writes the packaged source over it" source_is_packaged
+check "  ... and does not say it kept a file" no_kept_message
 
 # ------------------------------------------------------------------ result --
 

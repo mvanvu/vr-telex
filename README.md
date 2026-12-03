@@ -105,6 +105,32 @@ sudo apt remove vr-telex
 from the system: the package keeps no configuration of its own, and the per-user files are
 what `vr-telex-setup --remove` restores.
 
+### Install with apt
+
+The same package, installed by apt from the release's apt repository (Ubuntu 24.04+,
+amd64). Run as your own user, without `sudo`:
+
+```sh
+wget -qO- https://github.com/mvanvu/vr-telex/releases/latest/download/vr-telex-apt.sh | sh
+```
+
+`vr-telex-apt.sh` downloads the release key `vr-telex.gpg` and the apt source
+`vr-telex.sources` from the latest release (a failed download changes nothing), places
+them as `/usr/share/keyrings/vr-telex.gpg` and `/etc/apt/sources.list.d/vr-telex.sources`
+with `sudo`, then runs `sudo apt update`, `sudo apt install -y vr-telex` and
+`vr-telex-setup`. It refuses to run as root. apt checks the repository with that key only
+(`Signed-By`), whose fingerprint is `2C30E91F97E5A566BEFF373736C30B9165329B85` (as in
+`packaging/apt/vr-telex.asc`); `gpg --show-keys /usr/share/keyrings/vr-telex.gpg` shows
+it. Like `vr-telex-install.sh`, the script itself is trusted on HTTPS alone; to read it
+first, download it with
+`wget -qO vr-telex-apt.sh https://github.com/mvanvu/vr-telex/releases/latest/download/vr-telex-apt.sh`
+and run `sh vr-telex-apt.sh`. If you install the package another way, run `vr-telex-setup`
+yourself afterwards; the install says so too.
+
+The package takes both files over, so Update and Remove work as above:
+`sudo apt update && sudo apt upgrade` installs new releases and `sudo apt remove vr-telex`
+removes the key and the source too.
+
 ### From source
 
 ```sh

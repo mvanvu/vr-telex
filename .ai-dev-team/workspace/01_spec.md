@@ -1,25 +1,66 @@
-# Spec — APT: rename to vr-telex, Debian package, signed apt repository (APT)
+# Bug spec — repeated prefixes in a web search box (FB-1)
 
 has_ui: false
-security_sensitive: true (installer touches the user's session, input sources, systemd units; release signing key)
-route: new feature, user present
+security_sensitive: false
 
-## User decisions (27 Nov 16:22–16:24)
-- Distribution "cách 2": a signed apt repository of our own, so users run `sudo apt install vr-telex` and get updates by `apt upgrade`.
-- Package name `vr-telex`, and rename EVERY `vr-talex` to `vr-telex` (binary, crate, systemd unit, IBus engine / input-source id, files, env vars, messages, docs, tests).
-- amd64 only. A new GPG key made only for this repository; the user moves the private key to a GitHub secret himself.
-- Hosted on GitHub Pages of mvanvu/vr-telex (branch `gh-pages`, https://mvanvu.github.io/vr-telex); a release is built when a tag `v*` is pushed; the .deb is also attached to the GitHub Release.
-- The current machine-wide vr-talex installation is migrated automatically by the new installer: old service and binary stopped and removed; the VI/EN mode and the original pre-install backups kept, so uninstalling vr-telex still restores the machine as it was before the very first install.
+## Report (user, 2026-12-03 11:08)
+Typing `media` in the search box of the Argo CD web UI
+(https://fastboyplatform.com/applications?proj=&sync=…, needs a login) gives
+`mmemedmedimediamedia` instead of `media`.
+
+## Observation
+The result is every prefix of the word, one after the other: `m` + `me` + `med` + `medi` +
+`media` + `media`. Text vr-telex already put in the field is not removed before the next,
+longer version of the word is inserted. Other fields work (no complaint so far). The box is a
+React-controlled input with autocomplete suggestions (it re-renders its value on each key).
+Browser and session type (Wayland/X11) not yet given by the user — the developer reads the
+session type on this machine and tries Chromium-based browsers (Chrome) and Firefox.
+
+## Expected
+Typing in such a field shows exactly the word typed, with Telex applied as in any other field.
 
 ## Acceptance criteria
-- AC-1 Rename: no `vr-talex` / `VR_TALEX` / `vr_talex` left in tracked files except in migration code that must name the old install (and the team's archived history). Crate dir `crates/vr-telex`, binary `vr-telex`, unit `vr-telex.service`, IBus engine/source `('ibus','vr-telex')`, env file `90-vr-telex.conf`, data/state dirs `vr-telex`, env seams `VR_TELEX_*`. All suites green.
-- AC-2 Migration (from-source installer and packaged setup alike): on a machine with the old vr-talex install, the new install stops and disables `vr-talex.service`, removes its unit, binary, env file and runtime address files; moves `~/.local/state/vr-talex/mode` and `~/.local/share/vr-talex/backup` to the vr-telex paths (no overwrite of existing newer data); replaces the input source `('ibus','vr-talex')` with `('ibus','vr-telex')` at the same position, keeping the current selection; is idempotent; uninstall afterwards restores the pre-first-install state from the migrated backups. Proven by tests/install scenarios with a fake old install.
-- AC-3 Per-user setup for the package: the .deb installs files system-wide; each user enables it once with `vr-telex-setup` (and disables with `vr-telex-setup --remove`), which runs the same logic as install.sh / uninstall.sh but uses `/usr/bin/vr-telex` and the packaged unit (no cargo build, no files in ~/.local/bin). Running as root refuses (as today). The from-source `install.sh` / `uninstall.sh` keep working.
-- AC-4 Debian package `vr-telex_<version>_amd64.deb` built by `cargo-deb` (or an equivalent documented tool) from the workspace: `/usr/bin/vr-telex`, `/usr/bin/vr-telex-setup`, `/usr/lib/systemd/user/vr-telex.service`, shared files under `/usr/share/vr-telex/`, docs + copyright (MIT + THIRD-PARTY-NOTICES); correct Depends (libc, systemd, dbus as needed), Description, Maintainer (no personal email unless the user gives one — use the GitHub project URL), version from Cargo. `postinst` does not touch user sessions; `prerm`/`postrm` tell users to run `vr-telex-setup --remove` before purge (or handle it safely). A test checks the package contents and control fields (`dpkg-deb -c / -f`).
-- AC-5 Apt repository: a script (used by CI, runnable locally with a throwaway key) builds a flat or pool/dists repo with `apt-ftparchive`, signs `InRelease` and `Release.gpg` with the repository key, and includes the public key file. A local test serves the built repo from a temp dir and runs `apt-get` against it in a throwaway root (`apt-get -o Dir=… update` / `apt-cache policy vr-telex`, no sudo) and verifies the signature check passes with the keyring and fails without.
-- AC-6 CI: `.github/workflows/release.yml` on tag `v*`: test, build the .deb, build and sign the repo with secret `APT_GPG_PRIVATE_KEY` (+ optional passphrase secret), publish to `gh-pages` (keeping older versions in the pool), attach the .deb to the GitHub Release. Pinned action versions; least permissions (`contents: write` only where needed); the secret never echoed. A second workflow or job runs the tests on push/PR (optional, cheap).
-- AC-7 README: install via apt (keyring download to `/etc/apt/keyrings/vr-telex.gpg`, `signed-by` source line, `apt install vr-telex`, then `vr-telex-setup`), update, remove; from-source path kept; migration note for vr-talex users.
-- AC-8 The user's machine ends on vr-telex installed from the final reviewed commit (from source, as today), migrated from vr-talex, typing working (service active, mode kept).
+- AC-1: Typing `media` in a controlled input that rewrites its value on each key (Argo CD
+  search box, or a local page that reproduces it) leaves `media` in the field.
+- AC-2: Telex words still convert in that field: `vieejt` → `việt`, `dduowcj` → `được`, and
+  BackSpace inside a word behaves as in a plain field.
+- AC-3: No change in plain inputs, terminals and the frontends already supported (fe-ibus,
+  fe-fcitx, fe-xim): the existing test suites pass.
+- AC-4: A regression test covers the case that failed (the mechanism the fix relies on), so
+  it cannot come back unnoticed.
 
-## Out of scope
-arm64, PPA, other distributions, publishing the key or pushing tags (the leader prepares the commands; push / tag / Pages / secrets happen only on the user's go).
+## Browser (user, 11:10)
+Google Chrome on GNOME Wayland.
+
+---
+
+# Feature — install with apt (FB-2, user 11:10: "thêm cách cài apt luôn")
+
+Second install method beside `wget -qO- …/vr-telex-install.sh | sh` (which stays the main one):
+add the repo's key and apt source first, then `sudo apt update && sudo apt install vr-telex`,
+then `vr-telex-setup` as the user.
+
+- AC-5: Each release publishes `vr-telex.gpg` (the release key, binary keyring, fpr
+  2C30E91F97E5A566BEFF373736C30B9165329B85) and `vr-telex.sources` (same content the package
+  writes) as assets under releases/latest/download.
+- AC-6: On a clean system, the README commands (keyring to /usr/share/keyrings/vr-telex.gpg,
+  source to /etc/apt/sources.list.d/vr-telex.sources, then
+  `sudo apt update && sudo apt install vr-telex`) install the package; apt verifies the repo
+  with that key only (Signed-By).
+- AC-6c (user 11:19: "Viết 1 script sh cài đặt ngắn thôi, gì mà && 1 đống vậy") — REPLACES
+  AC-6b: a short POSIX sh script `packaging/get/vr-telex-apt.sh` (release asset, in signed
+  SHA256SUMS), run as `wget -qO- …/releases/latest/download/vr-telex-apt.sh | sh`: refuses root,
+  sudo-installs keyring + source (temp file, then install -m 0644), apt update, apt install -y
+  vr-telex, then vr-telex-setup as the user. vr-telex-install.sh unchanged.
+- (superseded) AC-6b (user 11:11: "gọn chỉ với 1 dòng lệnh như cách cài wget"): the README gives the apt
+  install as ONE copy-paste line, run as the user (not root), chaining with `&&`: the two
+  `sudo wget -qO <path> <url>` downloads, `sudo apt update`, `sudo apt install -y vr-telex`, and
+  `vr-telex-setup` (as the user, without sudo). Any failure stops the chain. No new bootstrap
+  script (leader's reading: the wget|sh line already exists; the apt line stays readable).
+- AC-7: Installing the package over the hand-placed files leaves exactly one working source
+  and keyring (no duplicate-source warning, no dpkg conflict); `sudo apt remove vr-telex` still
+  removes the source and key as today; a source file the user edited is still kept as today.
+- AC-8: After `apt install`, the user is told to run `vr-telex-setup` (README, and the
+  package's install message when installed without the script).
+- AC-9: README gets an "Install with apt" section; the apt test (tests/apt) covers the flow
+  with a local fake release.

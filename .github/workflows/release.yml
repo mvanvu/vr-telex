@@ -1,8 +1,10 @@
 name: release
 
 # On a version tag: test, build the .deb and publish a GitHub Release with
-#   vr-telex_<version>-1_amd64.deb, vr-telex-install.sh,
-#   SHA256SUMS (of those two) and SHA256SUMS.asc (detached, armored signature),
+#   vr-telex_<version>-1_amd64.deb, vr-telex-install.sh, and for README >
+#   Install with apt vr-telex-apt.sh, vr-telex.gpg (the release key, binary
+#   keyring) and vr-telex.sources (the package's apt source); SHA256SUMS (of
+#   those five) and SHA256SUMS.asc (detached, armored signature),
 #   and a signed flat apt repository for that .deb: Packages, Packages.gz,
 #   Release, InRelease, Release.gpg (packaging/apt/build-flat-repo.sh).
 # Users install with vr-telex-install.sh from the latest release (README >
@@ -65,7 +67,7 @@ jobs:
         run: |
           cargo fmt --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
-          shellcheck -x packaging/get/vr-telex-install.sh packaging/get/embed-key.sh tests/get/run.sh \
+          shellcheck -x packaging/get/vr-telex-install.sh packaging/get/vr-telex-apt.sh packaging/get/embed-key.sh tests/get/run.sh \
             tests/deb/run.sh tests/apt/run.sh packaging/apt/build-flat-repo.sh install.sh uninstall.sh \
             packaging/vr-telex-setup packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm
           shellcheck -x -S warning -e SC2034,SC2174 packaging/common.sh # see test.yml
@@ -104,7 +106,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/release"
-          cp "$DEB" packaging/get/vr-telex-install.sh "$RUNNER_TEMP/release/"
+          cp "$DEB" packaging/get/vr-telex-install.sh \
+            packaging/get/vr-telex-apt.sh packaging/deb/vr-telex.gpg packaging/deb/vr-telex.sources "$RUNNER_TEMP/release/"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -151,7 +154,8 @@ jobs:
           set -euo pipefail
           [ -n "$APT_GPG_PRIVATE_KEY" ] || { echo "::error::secret APT_GPG_PRIVATE_KEY is not set"; exit 1; }
           REL="$RUNNER_TEMP/release"
-          if [ ! -f "$REL/$DEB" ] || [ ! -f "$REL/vr-telex-install.sh" ] || [ "$(find "$REL" -mindepth 1 | wc -l)" != 2 ]; then
+          if [ ! -f "$REL/$DEB" ] || [ ! -f "$REL/vr-telex-install.sh" ] || [ ! -f "$REL/vr-telex-apt.sh" ] ||
+            [ ! -f "$REL/vr-telex.gpg" ] || [ ! -f "$REL/vr-telex.sources" ] || [ "$(find "$REL" -mindepth 1 | wc -l)" != 5 ]; then
             echo "::error::unexpected release files: $(ls "$REL")"
             exit 1
           fi
@@ -172,8 +176,22 @@ jobs:
             { echo "::error::packaging/apt/vr-telex.asc is not the release key"; exit 1; }
           gpg --batch --with-colons --list-secret-keys -- "$FPR" >/dev/null 2>&1 ||
             { echo "::error::APT_GPG_PRIVATE_KEY is not the key of packaging/apt/vr-telex.asc"; exit 1; }
+          PINNED="$GNUPGHOME/pinned.gpg"
+          # vr-telex-apt.sh (README > Install with apt) places vr-telex.gpg and
+          # vr-telex.sources before the package: the keyring must be the pinned
+          # release key, and both must be the package's own copies, so that the
+          # package takes them over unchanged.
+          cmp -s -- "$PINNED" "$REL/vr-telex.gpg" ||
+            { echo "::error::vr-telex.gpg is not packaging/apt/vr-telex.asc"; exit 1; }
+          PKGFILES=$(mktemp -d "$RUNNER_TEMP/pkgfiles.XXXXXX")
+          dpkg-deb -x "$REL/$DEB" "$PKGFILES"
+          cmp -s -- "$PKGFILES/usr/share/keyrings/vr-telex.gpg" "$REL/vr-telex.gpg" ||
+            { echo "::error::vr-telex.gpg differs from the keyring in $DEB"; exit 1; }
+          cmp -s -- "$PKGFILES/usr/share/vr-telex/vr-telex.sources" "$REL/vr-telex.sources" ||
+            { echo "::error::vr-telex.sources differs from the apt source in $DEB"; exit 1; }
+          rm -rf -- "$PKGFILES"
           umask 022
-          (cd "$REL" && sha256sum -- "$DEB" vr-telex-install.sh >SHA256SUMS)
+          (cd "$REL" && sha256sum -- "$DEB" vr-telex-install.sh vr-telex-apt.sh vr-telex.gpg vr-telex.sources >SHA256SUMS)
           # Loopback mode with the passphrase (empty when unset) on a pipe:
           # never a prompt, and a wrong or missing passphrase fails.
           printf '%s' "${APT_GPG_PASSPHRASE:-}" |
@@ -181,7 +199,6 @@ jobs:
               --local-user "$FPR!" --armor --detach-sign --output "$REL/SHA256SUMS.asc" "$REL/SHA256SUMS"
           # What the install script checks: the signature with the pinned key
           # alone, then the hashes.
-          PINNED="$GNUPGHOME/pinned.gpg"
           mkdir -m 700 "$GNUPGHOME/verify"
           GNUPGHOME="$GNUPGHOME/verify" gpgv --keyring "$PINNED" "$REL/SHA256SUMS.asc" "$REL/SHA256SUMS"
           (cd "$REL" && sha256sum --strict -c SHA256SUMS)
@@ -191,7 +208,7 @@ jobs:
           # Release.gpg beside the .deb.
           APT_GPG_KEY="$FPR" bash packaging/apt/build-flat-repo.sh "$REL/$DEB" "$REL"
           unset APT_GPG_PASSPHRASE
-          [ "$(find "$REL" -mindepth 1 | wc -l)" = 9 ] ||
+          [ "$(find "$REL" -mindepth 1 | wc -l)" = 12 ] ||
             { echo "::error::unexpected release files: $(ls "$REL")"; exit 1; }
 
       - name: Publish the GitHub Release
@@ -203,7 +220,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/release"
-          files=("$DEB" vr-telex-install.sh SHA256SUMS SHA256SUMS.asc Packages Packages.gz Release InRelease Release.gpg)
+          files=("$DEB" vr-telex-install.sh vr-telex-apt.sh vr-telex.gpg vr-telex.sources SHA256SUMS SHA256SUMS.asc Packages Packages.gz Release InRelease Release.gpg)
           if gh release view "$TAG" >/dev/null 2>&1; then
             # A re-run over an existing release. Assets are replaced one by one,
             # so the .deb already published under this name must stay the same
@@ -220,7 +237,8 @@ jobs:
                 { echo "::error::$TAG already publishes a different $DEB; re-run only the publish job, or bump the version"; exit 1; }
             fi
             # InRelease last: it never names a file that is not uploaded yet.
-            gh release upload "$TAG" "$DEB" vr-telex-install.sh SHA256SUMS SHA256SUMS.asc Packages Packages.gz --clobber
+            gh release upload "$TAG" "$DEB" vr-telex-install.sh vr-telex-apt.sh vr-telex.gpg vr-telex.sources SHA256SUMS SHA256SUMS.asc \
+              Packages Packages.gz --clobber
             gh release upload "$TAG" Release Release.gpg --clobber
             gh release upload "$TAG" InRelease --clobber
           else
