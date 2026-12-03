@@ -6,7 +6,7 @@
 | FB-2 | Install with apt: release publishes vr-telex.gpg + vr-telex.sources; postinst/postrm handle hand-placed files; README "Install with apt"; apt test | be | - | security | AC-5..AC-9, D-APT-3 | packaging/deb/**, .github/workflows/release.yml, tests/apt/**, tests/deb/run.sh, README.md | tests/apt/run.sh, tests/deb/run.sh, guard | done | 1 |
 | FB-3 | Ctrl+Shift only toggle: setup clears GNOME switch-input-source bindings (saved, restored on remove); message + README | be | - | - | AC-10..AC-12, D-FB-3 | packaging/common.sh, packaging/vr-telex-setup, install.sh, uninstall.sh, tests/install/**, README.md | tests/install/run.sh, guard | done | 1 |
 | REL | Version 0.1.4 for release | be | FB-1, FB-2 (done) | - | - | Cargo.toml, Cargo.lock | cargo metadata --locked, guard | done | 0 |
-| P5-1 | Phase 5 fixes before v0.1.4: apt script verifies pinned fingerprint + signed SHA256SUMS before sudo; re-run keeps a user-edited source; prerm/postrm message on switch shortcuts; install message: pick Vietnamese (Telex) from the top-bar menu | be | sign-off | security | AC-6c, AC-7, AC-10..AC-12 | packaging/get/vr-telex-apt.sh, tests/apt/**, packaging/deb/prerm, packaging/deb/postrm, tests/deb/run.sh, packaging/common.sh, tests/install/**, README.md | tests/apt, tests/deb, tests/install, guard | review | 0 |
+| P5-1 | Phase 5 fixes before v0.1.4: apt script verifies pinned fingerprint + signed SHA256SUMS before sudo; re-run keeps a user-edited source; prerm/postrm message on switch shortcuts; install message: pick Vietnamese (Telex) from the top-bar menu | be | sign-off | security | AC-6c, AC-7, AC-10..AC-12 | packaging/get/vr-telex-apt.sh, tests/apt/**, packaging/deb/prerm, packaging/deb/postrm, tests/deb/run.sh, packaging/common.sh, tests/install/**, README.md | tests/apt, tests/deb, tests/install, guard | done | 0 |
 
 ## Notes
 - phase0 (11:09): paths ✓ (TEAM_BIN 1.0.51) · profile ✓ (2026-11-24, stack unchanged) · local fields ✓ · temporary values ✓ (none) · tree clean at 14bff2a · archive: workspace → workspace_20261203-1108, uncommitted · plugin ✓ (1.0.51 newest) · fable-policy: ask (not set this run)
@@ -50,3 +50,6 @@
 - 12:34 sign-off: sonnet QC_PASS on 3905059 (278 tests, guard, install 61/0, apt, deb strict 101 ok, get, shellcheck, e2e Chrome FB-1/AC-3/AC-4/SEC-1 PASS); unverified: packaged 0.1.4 binary (no cargo-deb; CI builds it), terminal e2e. P5-1 starts (opus).
 - 12:44 usage limit reached during P5-1 (developer running). gaps.md written; resume from Phase 0.
 - 13:36 P5-1 DONE gate: guard-line ok, rule table ok; apt 119 ok, deb strict 105 ok, install 61/0, get PASS, shellcheck rc 0. Committed; re-checks: Phase 5 security + correctness reviewers, qc (apt/deb/install targeted). gaps.md resolved.
+- 13:37 P5-1 correctness re-check: RECHECK_PASS (3 fixed, no new). Waiting on security re-check + qc.
+- 13:37 P5-1 security re-check: RECHECK_PASS (CWE-494 fixed, nothing new). Waiting on qc.
+- 13:37 P5-1 qc: QC_PASS (apt 119, deb strict, get, install 2 scenarios, shellcheck; refusal cases before sudo; edited source kept). P5-1 done. Release: push master + tag v0.1.4 (user approval at hand-off).

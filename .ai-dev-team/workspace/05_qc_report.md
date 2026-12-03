@@ -135,3 +135,26 @@ Commit 3905059 (v0.1.4). Engine: shell + real Chrome in the e2e sandbox. Logs in
 Unverified: .deb binary is the v0.1.2 release binary (cargo-deb absent), so the packaged binary at 0.1.4 is not exercised by tests/deb; terminal e2e checks not run (sandbox); AC-2:chrome-1 mismatch pre-existing.
 
 QC_PASS sign-off
+
+## QC P5-1 (commit 64a7f84)
+Engine: shell only. Logs in qa-artifacts/P5-1/ (apt.log, get.log, deb.log, install.log). Short dirs not needed: no cargo build was run.
+- `tests/apt/run.sh`: rc 0, PASS, 119 ok, 0 FAIL.
+- `tests/get/run.sh`: rc 0, PASS.
+- repack.sh (v0.1.2 binary, working-tree files) + `VR_TELEX_DEB_STRICT=1 tests/deb/run.sh`: rc 0, PASS, 0 FAIL.
+- `tests/install/run.sh switch_keys_off legacy_source_order`: rc 0, 2 scenarios, 0 failed.
+- CI shellcheck, both commands: rc 0, no findings.
+- vr-telex-apt.sh refusals (apt.log l.98-105, each asserts nothing placed/installed, no sudo call): keyring with another key, keyring with release key plus one more, real fingerprint against throwaway-key release, source not matching signed SHA256SUMS (tampered source), keyring bytes not listed, SHA256SUMS bad signature, SHA256SUMS signed by another key, SUMS missing the source: all refused. Root refusal and failed-download stop before sudo also ok (l.94, l.97).
+- Edited source kept: l.87-89 (rerun over edited source `Enabled: no` exits 0, source untouched, one-line "kept" message) and l.95 (package keeps a user-placed edited source and says so).
+
+## Rule check P5-1
+| Rule | Status | Evidence |
+|---|---|---|
+| Wrong key refused before sudo, nothing installed | pass | apt.log l.98-100 |
+| Tampered source refused before sudo | pass | apt.log l.101 |
+| Bad signature refused before sudo | pass | apt.log l.103-104 |
+| Edited source kept | pass | apt.log l.87-89, l.95 |
+| AC-6/6c/7 not regressed | pass | tests/apt 119 ok, tests/deb PASS, tests/get PASS |
+| Shell lint | pass | shellcheck rc 0 |
+| switch_keys_off, legacy_source_order | pass | install.log |
+
+QC_PASS P5-1
