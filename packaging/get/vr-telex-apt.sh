@@ -9,20 +9,24 @@
 # download runs nothing.
 set -eu
 
+die() {
+  echo "vr-telex: $*" >&2
+  exit 1
+}
+
 main() {
   url=https://github.com/mvanvu/vr-telex/releases/latest/download
-  if [ "$(id -u)" = 0 ]; then
-    echo "vr-telex: run this as your own user, not root; it asks sudo when needed." >&2
-    exit 1
-  fi
+  [ "$(id -u)" != 0 ] || die "run this as your own user, not root; it asks sudo when needed."
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/vr-telex-apt.XXXXXX")
   trap 'rm -rf -- "$tmp"' EXIT
   trap 'exit 130' HUP INT TERM
-  wget -qO "$tmp/vr-telex.gpg" "$url/vr-telex.gpg"
-  wget -qO "$tmp/vr-telex.sources" "$url/vr-telex.sources"
+  for f in vr-telex.gpg vr-telex.sources; do
+    wget -qO "$tmp/$f" "$url/$f" || die "could not download $url/$f; nothing was changed."
+  done
   sudo install -m 0644 "$tmp/vr-telex.gpg" /usr/share/keyrings/vr-telex.gpg
   sudo install -m 0644 "$tmp/vr-telex.sources" /etc/apt/sources.list.d/vr-telex.sources
-  sudo apt update
+  sudo apt update || die "apt update failed (see above). Fix the source it names and run this again," \
+    "or undo with: sudo rm /usr/share/keyrings/vr-telex.gpg /etc/apt/sources.list.d/vr-telex.sources"
   sudo apt install -y vr-telex
   vr-telex-setup
 }

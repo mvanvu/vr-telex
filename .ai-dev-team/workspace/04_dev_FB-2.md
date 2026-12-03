@@ -72,7 +72,7 @@ Script written before its tests, so red proven by mutation (copy qa-artifacts/FB
 - `bash tests/apt/run.sh` -> `PASS` (98 ok); `bash tests/apt/run.sh <repacked deb>` (as CI) -> `PASS` (98 ok)
 - `dash -n` / `sh -n` packaging/get/vr-telex-apt.sh, packaging/deb/postinst -> ok; `bash -n` tests/apt/run.sh, tests/deb/run.sh -> ok
 - release.yml: PyYAML `safe_load` ok; every `run:` block `bash -n` rc 0
-- shellcheck: not-run — not installed on this machine (BASE-17); CI build job runs it on all changed scripts incl. vr-telex-apt.sh
+- shellcheck: round 0 not-run (not installed); round 1: exact CI commands rc 0 with shellcheck 0.11.0 (see Fix round 1)
 - test.yml (leader addition): PyYAML `safe_load` ok, every `run:` block `bash -n` rc 0; tests/apt does not read test.yml (`grep -n test.yml tests/apt/run.sh` -> no match), so it was not rerun
 - guard `$TEAM_BIN/run-heavy.sh sh -c 'cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings'` -> `guard rc=0` (`Finished dev profile … in 10.26s`)
 
@@ -98,6 +98,19 @@ Script written before its tests, so red proven by mutation (copy qa-artifacts/FB
 - Security: release key served = pinned key (cmp in publish job) and = the .deb's keyring; source = the .deb's; both in signed SHA256SUMS; script has no env-controlled URL/key; downloads happen as the user before sudo; root refused; apt uses the key only via Signed-By (test: nothing in trusted.gpg.d).
 - New states: script temp dir (removed on EXIT; HUP/INT/TERM -> exit -> cleanup); partial run after apt-update failure leaves key+source placed (re-run fixes it; test "running it again installs").
 
+## Fix round 1 (review 05_review_FB-2.md + qc 05_qc_report.md § QC FB-2)
+Originals of this round: qa-artifacts/FB-2/r1.{tests_apt_run.sh,vr-telex-apt.sh,README.md}.
+1. [blocker] SC2016 in tests/apt/run.sh (stub writers at old 599/600, workflow greps at 718/721/723) — fixed: the `apt` and `id` stubs are written with quoted heredocs, and the regexes use `[$]` instead of `\$`. Exact CI commands, with shellcheck 0.11.0 from qa-tools/shellcheck-py/bin on PATH:
+   - test.yml:44-46 (= release.yml:70-72) `shellcheck -x packaging/get/vr-telex-install.sh packaging/get/vr-telex-apt.sh packaging/get/embed-key.sh tests/get/run.sh tests/deb/run.sh tests/apt/run.sh packaging/apt/build-flat-repo.sh install.sh uninstall.sh packaging/vr-telex-setup packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm` -> rc=0
+   - test.yml:47 / release.yml:73 `shellcheck -x -S warning -e SC2034,SC2174 packaging/common.sh` -> rc=0
+2. [major] silent failed download — fixed: `die` helper; each wget gives `vr-telex: could not download <url>; nothing was changed.` on stderr and exits 1. Test `stops_at_download` now also checks for that message. Red before (r1-apt-red.log: `FAIL a failed download stops vr-telex-apt.sh before sudo, says so and that nothing changed …`), green after (r1-apt-green.log ok).
+3. [minor] apt update failure leaves the key and source behind — fixed: the script prints `vr-telex: apt update failed (see above). Fix the source it names and run this again, or undo with: sudo rm /usr/share/keyrings/vr-telex.gpg /etc/apt/sources.list.d/vr-telex.sources` and exits 1. The README Install-with-apt section gets the same advice (any source counts, e.g. a broken PPA). Test `stops_at_update` now also checks for both parts. Red before (`FAIL a failed apt update stops … and says how to fix or undo it`), green after.
+- Script: 34 lines including comments; `dash -n` ok.
+- `bash tests/apt/run.sh` -> `PASS` (98 ok). tests/deb not rerun: no file it tests changed in this round. The README copy in the .deb is compared only against a built package; CI rebuilds that.
+- guard (exact, through run-heavy.sh) -> rc=1, **guard-foreign**: only `cargo fmt --check` diffs in `crates/fe-ibus/tests/common/mod.rs:473,485` and `crates/fe-ibus/tests/protocol.rs:843`. These are FB-1's files that are in progress (`git status`: crates/fe-ibus/**, crates/ime-core/** modified by FB-1). FB-2 touches no crates/** file. Previous round's guard: rc 0.
+## New states (round 1)
+- `die` paths: a failed download exits before sudo, with the temp dir removed by the EXIT trap (test: `no_temp_left`). A failed apt update exits after the two files are placed and names the undo command (test). No other new state.
+
 ## Brief rules without a standard ID
 - AC-6b: pass — replaced by scope change 11:19: README line `wget -qO- …/vr-telex-apt.sh | sh` (tests/apt "with the one line" ok); script 30 lines; steps-order check ok
 - SEC: pass — publish job `cmp -s -- "$PINNED" "$REL/vr-telex.gpg"` + cmp against the .deb; README fingerprint; environment/tag gates untouched (diff shows no change to `environment:`, tag check, secrets)
@@ -121,12 +134,12 @@ Script written before its tests, so red proven by mutation (copy qa-artifacts/FB
 | BASE-20 | pass | nothing removed (README `&&` draft never landed) |
 | BASE-21 | pass | no secret in outputs; tests' passphrase checks still ok |
 | BASE-22 | pass | vr-telex-apt.sh beside vr-telex-install.sh; test helpers follow neighbours (`new_root` -> `new_aptroot`) |
-| BASE-23 | pass | each entry path tested: script on clean system, re-run, root, failed download, failed update, edited source, package over identical/empty source |
+| BASE-23 | pass | each entry path tested: script on clean system, re-run, root, failed download, failed update, edited source, package over identical/empty source; round 1: failed-download and failed-update paths assert their messages |
 | BASE-24 | pass | nothing staged |
-| BASE-25 | pass | guard run exactly as written: rc 0 |
+| BASE-25 | pass | guard run exactly as written: round 0 rc 0; round 1 rc 1 guard-foreign (rustfmt diffs only in FB-1 crates/fe-ibus/tests/**, see Fix round 1) |
 | BASE-34 | pass | no workaround of a denial; missing tools reported, not substituted by installs |
 | BASE-38 | pass | no formatter run on others' files (shell files have no formatter in profile) |
-| BASE-51 | pass | originals in qa-artifacts/FB-2/orig.*; mutations from script.copy, restored, `cmp` ok |
+| BASE-51 | pass | originals in qa-artifacts/FB-2/orig.*; mutations from script.copy, restored, `cmp` ok; round 1 originals r1.* in qa-artifacts/FB-2 |
 | BASE-54 | pass | all scratch/logs/debs under qa-artifacts/FB-2 (TMPDIR there) |
 | COST-8 | pass | Edit tool / perl -pi; no python heredoc edits |
 | COST-9 | pass | nothing left running |

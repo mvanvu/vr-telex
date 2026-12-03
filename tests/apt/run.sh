@@ -596,8 +596,16 @@ printf 'vr-telex-setup%s package: %s\n' "${*:+ $*}" \
   "$(dpkg-query --admindir="$STUB_ROOT/var/lib/dpkg" -W -f '${Status} ${Version}' vr-telex 2>/dev/null)" >>"$STUB_STEPS"
 EOF
 # apt or apt-get without sudo would read this machine's apt state: refused.
-printf '#!/bin/sh\necho "apt $* (refused: no sudo)" >>"$STUB_STEPS"\nexit 2\n' >"$STUBS/apt"
-printf '#!/bin/sh\n[ "$1" = -u ] && echo 0 && exit 0\nexec /usr/bin/id "$@"\n' >"$ROOT_STUBS/id"
+cat >"$STUBS/apt" <<'EOF'
+#!/bin/sh
+echo "apt $* (refused: no sudo)" >>"$STUB_STEPS"
+exit 2
+EOF
+cat >"$ROOT_STUBS/id" <<'EOF'
+#!/bin/sh
+[ "$1" = -u ] && echo 0 && exit 0
+exec /usr/bin/id "$@"
+EOF
 chmod 755 "$STUBS"/* "$ROOT_STUBS"/*
 
 STEPS="$TMP/apt-sh-steps.log"
@@ -687,17 +695,20 @@ release_copy rel-nosource
 rm -f "$WWW/rel-nosource/vr-telex.sources"
 new_aptroot "$CLEAN"
 stops_at_download() {
-  ! run_apt_sh && steps_are "$(expected_steps | head -n 2)" && empty_system && no_temp_left
+  ! run_apt_sh && steps_are "$(expected_steps | head -n 2)" && empty_system && no_temp_left &&
+    grep -q "could not download .*vr-telex\.sources; nothing was changed" "$APT_SH_OUT"
 }
-check "a failed download stops vr-telex-apt.sh before sudo (nothing placed or installed, temp dir gone)" stops_at_download
+check "a failed download stops vr-telex-apt.sh before sudo, says so and that nothing changed (nothing placed or installed, temp dir gone)" stops_at_download
 # A failed apt update stops it before the install: a release whose keyring
 # does not verify its repository.
 release_copy rel-otherkey
 cp "$OTHER_KEYRING" "$WWW/rel-otherkey/vr-telex.gpg"
 stops_at_update() {
-  ! run_apt_sh && steps_are "$(expected_steps | head -n 5)" && [ -z "$(installed_version)" ]
+  ! run_apt_sh && steps_are "$(expected_steps | head -n 5)" && [ -z "$(installed_version)" ] &&
+    grep -q "apt update failed" "$APT_SH_OUT" &&
+    grep -qF "sudo rm /usr/share/keyrings/vr-telex.gpg /etc/apt/sources.list.d/vr-telex.sources" "$APT_SH_OUT"
 }
-check "a failed apt update stops vr-telex-apt.sh before the install (vr-telex-setup not run)" stops_at_update
+check "a failed apt update stops vr-telex-apt.sh before the install (vr-telex-setup not run) and says how to fix or undo it" stops_at_update
 publish rel-apt
 check "  ... running it again exits 0" run_apt_sh
 check "  ... runs every step" steps_are "$(expected_steps)"
@@ -715,12 +726,12 @@ collects_apt_files() { grep -qE '^ +(cp .*)?packaging/get/vr-telex-apt\.sh packa
 check "release.yml takes vr-telex-apt.sh from packaging/get, vr-telex.gpg and vr-telex.sources from packaging/deb" collects_apt_files
 uploads_apt_files() {
   grep -qE '^ +files=\(.*vr-telex-apt\.sh vr-telex\.gpg vr-telex\.sources' "$WF" &&
-    grep -qE '^ +gh release upload "\$TAG" .*vr-telex-apt\.sh vr-telex\.gpg vr-telex\.sources' "$WF"
+    grep -qE '^ +gh release upload "[$]TAG" .*vr-telex-apt\.sh vr-telex\.gpg vr-telex\.sources' "$WF"
 }
 check "release.yml uploads vr-telex-apt.sh, vr-telex.gpg and vr-telex.sources (new release and re-run)" uploads_apt_files
-sums_apt_files() { grep -qE 'sha256sum -- "\$DEB" vr-telex-install\.sh vr-telex-apt\.sh vr-telex\.gpg vr-telex\.sources >SHA256SUMS' "$WF"; }
+sums_apt_files() { grep -qE 'sha256sum -- "[$]DEB" vr-telex-install\.sh vr-telex-apt\.sh vr-telex\.gpg vr-telex\.sources >SHA256SUMS' "$WF"; }
 check "release.yml lists them in the signed SHA256SUMS" sums_apt_files
-checks_keyring() { grep -qE 'cmp -s -- "\$PINNED" "\$REL/vr-telex\.gpg"' "$WF"; }
+checks_keyring() { grep -qE 'cmp -s -- "[$]PINNED" "[$]REL/vr-telex\.gpg"' "$WF"; }
 check "release.yml checks the published keyring is the pinned release key" checks_keyring
 
 echo

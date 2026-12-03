@@ -131,6 +131,11 @@ The package takes both files over, so Update and Remove work as above:
 `sudo apt update && sudo apt upgrade` installs new releases and `sudo apt remove vr-telex`
 removes the key and the source too.
 
+If `sudo apt update` fails (any source of the system counts, for example a broken PPA), the
+script stops before installing and leaves the two files in place, owned by no package: fix
+the source apt names and run the line again, or remove them with
+`sudo rm /usr/share/keyrings/vr-telex.gpg /etc/apt/sources.list.d/vr-telex.sources`.
+
 ### From source
 
 ```sh
