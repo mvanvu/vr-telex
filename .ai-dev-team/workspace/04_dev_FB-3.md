@@ -85,12 +85,12 @@ Guard output line: `guard exit 0` (cargo fmt --check clean; clippy `-D warnings`
 | Rule | Status | Evidence |
 |---|---|---|
 | AC-10 | pass | switch_keys_off "GNOME switch-input-source shortcut off" + "manifest saves switch-input-source"; setup_fresh / switch_keys_default (vr-telex-setup) expect_switch_keys_off; common.sh `clear_switch_keys`, `backup_switch_keys` |
-| AC-11 | pass | switch_keys_off (re-run keeps manifest, uninstall restores), switch_keys_user_edit (user value kept), switch_keys_upgrade, setup_fresh (`--remove`), legacy_migrate / legacy_rollback / setup_legacy_migrate PASS |
-| AC-12 | pass | `switch_shortcut` removed, message "Ctrl+Shift is the only switch…"; checks "offers no switch shortcut (AC-12)", "setup says Ctrl+Shift is the only switch"; README Usage section |
+| AC-11 | pass | switch_keys_off (re-run keeps manifest, uninstall restores), switch_keys_user_edit (user value kept), switch_keys_upgrade, setup_fresh (`--remove`), legacy_migrate / legacy_rollback / setup_legacy_migrate PASS; round 1: setup_remove_without_backup checks the "still off" warning when no backup is left |
+| AC-12 | pass | `switch_shortcut` removed, message "Ctrl+Shift is the only switch…"; checks "offers no switch shortcut (AC-12)", "setup says Ctrl+Shift is the only switch"; README Usage section; round 1: README says an xkb grp: toggle still switches layouts |
 | BASE-1 | pass | diff: packaging/common.sh, tests/install/run.sh, README.md, uninstall.sh (row scope); crates/** and tests/e2e/** untouched |
 | BASE-2 | pass | manifest/installed.gs format kept (tab lines, `gs` kind); new keys only; contracts of uninstall/--remove unchanged |
-| BASE-3 | pass | red run qa-artifacts/FB-3/red (5 FAIL) before the code; legacy_snapshot mutation red-proof |
-| BASE-4 | pass | trimmed outputs above (suite 61/0, guard, shellcheck) |
+| BASE-3 | pass | red run qa-artifacts/FB-3/red (5 FAIL) before the code; legacy_snapshot mutation red-proof; round 1: setup_remove_without_backup FAIL (5 checks, fr1red/) before the warning existed |
+| BASE-4 | pass | trimmed outputs above (suite 61/0, guard, shellcheck); round 1 outputs in § Fix round 1 |
 | BASE-5 | pass | suite and guard ran through `$TEAM_BIN/run-heavy.sh`; nothing left running |
 | BASE-6 | pass | comments in English and explain why (common.sh `clear_switch_keys`, `backup_switch_keys`, run.sh `norm_keyfile`); no bug history |
 | BASE-9 | pass | values passed as arguments to gsettings, never eval'd; manifest key whitelist extended exactly (`load_manifest`) |
@@ -129,5 +129,31 @@ n-a: COST-2, COST-6, COST-7, COST-19, COST-20, COST-21, COST-24 (qc / UI only) �
 
 ## Skills loaded
 - ai-dev-team:implementation
+
+## Fix round 1
+- read: 05_review_FB-3.md findings 1 (major, remove_without_backup hint), 2 (minor, check names), 3 (minor, README xkb grp: toggle)
+- red (finding 1): setup_remove_without_backup FAIL — 'warns that switch-input-source is still off', 'names the gsettings reset command …' x2 each + 'names the Settings path'; 'left off' checks ok (log qa-artifacts/FB-3/fr1red/)
+- code: packaging/common.sh remove_without_backup warns per SWITCH_KEYS key reading @as [] (Settings path + gsettings reset), no reset; tests/install/run.sh check names on same_kf lines renamed (keys and values); README grp: toggle wording; green: 6 related scenarios PASS (setup_remove_without_backup, uninstall_without_backup, uninstall_activation_gap_no_backup, legacy_without_backup, fresh_fcitx5, legacy_rollback_default_key); shellcheck CI flags rc=0; full suite + guard started (background)
+
+### Findings
+1. [major] fixed. `remove_without_backup` (packaging/common.sh) now prints a warning for each `SWITCH_KEYS` key that reads `@as []`, with the Settings path and the `gsettings reset org.gnome.desktop.wm.keybindings <key>` command. Nothing is reset automatically. Test: t_setup_remove_without_backup checks that both keys stay `@as []`, that a warning names each key and its reset command, and that the Settings path is named.
+2. [minor] fixed. Every check name on a `same_kf` line says what is compared ("keyfile keys and values restored", "second install/setup leaves the keyfile keys and values unchanged", "(same keyfile keys and values)", "keyfile keys and values as before the run"). Line 286 stays "byte for byte" because it uses a real `cmp -s` on .xinputrc.
+3. [minor] fixed. README now says the GNOME shortcuts are turned off; an xkb `grp:` toggle option (Tweaks / `org.gnome.desktop.input-sources xkb-options`) is not changed and, if set, still switches layouts; `grp:ctrl_shift_toggle` competes with Ctrl+Shift. No install-time warning was added.
+
+### Files changed this round
+- packaging/common.sh, tests/install/run.sh, README.md
+
+### Commands + results (trimmed)
+```
+red:  bash tests/install/run.sh setup_remove_without_backup
+      FAIL warns that switch-input-source is still off / names the gsettings reset command … (x2 keys) / names the Settings path
+green: bash tests/install/run.sh setup_remove_without_backup uninstall_without_backup uninstall_activation_gap_no_backup legacy_without_backup fresh_fcitx5 legacy_rollback_default_key
+      --- 6 scenarios, 0 failed
+vr-telex: warning: GNOME's input-source switch shortcut switch-input-source is still off; set it in Settings > Keyboard > Keyboard Shortcuts > Typing, or run: gsettings reset org.gnome.desktop.wm.keybindings switch-input-source
+shellcheck -x -S warning -e SC2034,SC2174 packaging/common.sh -> rc=0; shellcheck -x install.sh uninstall.sh packaging/vr-telex-setup -> rc=0
+$TEAM_BIN/run-heavy.sh bash tests/install/run.sh  -> --- 61 scenarios, 0 failed   (qa-artifacts/FB-3/final-fr1.out)
+guard (run-heavy.sh): cargo fmt --check && cargo clippy … -D warnings -> Finished … guard exit 0
+```
+- Nothing left running: both background tasks have ended.
 
 DONE FB-3

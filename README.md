@@ -187,9 +187,11 @@ put back and started again. `./uninstall.sh` also removes a vr-talex install dir
 | Ctrl+Shift, tapped alone | With Vietnamese (Telex) selected: toggle Vietnamese and English. This is the only VI/EN switch. The top-bar indicator shows `vi` or `en`. Ctrl+Shift+T, Ctrl+Shift+C and other shortcuts are not affected. |
 
 Install turns off GNOME's own "switch input source" shortcuts (Super+Space on stock GNOME,
-often set to Ctrl+Space) and their backward pair, so no other key switches between
-Vietnamese and English. The input sources themselves stay as they are; pick another one
-from the top-bar menu. Install saves the shortcuts first, and `./uninstall.sh` or
+often set to Ctrl+Space) and their backward pair. An xkb layout-switch option (a `grp:`
+toggle such as `grp:alt_shift_toggle`, set in Tweaks or in
+`org.gnome.desktop.input-sources xkb-options`) is not changed and, if set, still switches
+layouts; `grp:ctrl_shift_toggle` competes with Ctrl+Shift. The input sources themselves
+stay as they are; pick another one from the top-bar menu. Install saves the shortcuts first, and `./uninstall.sh` or
 `vr-telex-setup --remove` turns them back on (a shortcut you set again after install is
 kept as you set it). To get the GNOME shortcut back while vr-telex stays installed, set it
 in Settings > Keyboard > Keyboard Shortcuts > Typing, or for example:

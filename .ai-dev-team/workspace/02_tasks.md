@@ -4,7 +4,7 @@
 |----|------|-------|-----------|------|-------|-------|-------------|--------|--------|
 | FB-1 | Typing `media` in the Argo CD search box gives `mmemedmedimediamedia`: reproduce (local page), find root cause, fix, regression test | be | - | - | AC-1..AC-4 | crates/** (as the root cause requires), tests for it | cargo test --workspace --locked, guard | done | 1 |
 | FB-2 | Install with apt: release publishes vr-telex.gpg + vr-telex.sources; postinst/postrm handle hand-placed files; README "Install with apt"; apt test | be | - | security | AC-5..AC-9, D-APT-3 | packaging/deb/**, .github/workflows/release.yml, tests/apt/**, tests/deb/run.sh, README.md | tests/apt/run.sh, tests/deb/run.sh, guard | done | 1 |
-| FB-3 | Ctrl+Shift only toggle: setup clears GNOME switch-input-source bindings (saved, restored on remove); message + README | be | - | - | AC-10..AC-12, D-FB-3 | packaging/common.sh, packaging/vr-telex-setup, install.sh, uninstall.sh, tests/install/**, README.md | tests/install/run.sh, guard | fix | 1 |
+| FB-3 | Ctrl+Shift only toggle: setup clears GNOME switch-input-source bindings (saved, restored on remove); message + README | be | - | - | AC-10..AC-12, D-FB-3 | packaging/common.sh, packaging/vr-telex-setup, install.sh, uninstall.sh, tests/install/**, README.md | tests/install/run.sh, guard | review | 1 |
 | REL | Version 0.1.4 for release | be | FB-1, FB-2 (done) | - | - | Cargo.toml, Cargo.lock | cargo metadata --locked, guard | done | 0 |
 
 ## Notes
@@ -41,3 +41,4 @@
 - 12:18 FB-3 review: opus REVIEW_FAIL, rule table ✓ — major: remove without backup leaves bindings [] with no hint; minors: check names say byte-identical, README overstates (xkb grp toggles) → leader: reword README only. same_kf change judged not weakening. Round 1 to the same developer; re-check reviewer (diff) + qc on the new scenario.
 - 12:19 REL opened (sonnet, low): version bump; parallel with FB-3 round 1 — files disjoint (Cargo.toml/lock vs packaging/common.sh, tests/install, README). Leader verifies the 2-line diff (docs-like config bump, no reviewer beyond guard + lock check).
 - 12:19 REL done: leader spot-check 6 lock entries + Cargo.toml 0.1.3→0.1.4, guard ✓ (offline). Committed.
+- 12:23 FB-3 round 1 DONE: install 61/0, guard ✓, shellcheck rc 0. Committed; re-check reviewer (diff) + qc (setup_remove_without_backup).

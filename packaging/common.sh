@@ -1565,6 +1565,14 @@ remove_without_backup() {
   systemctl --user daemon-reload >/dev/null 2>&1 || true
   reload_bus
   warn "input sources were not changed; remove 'Vietnamese (Telex)' in Settings > Keyboard if it is listed"
+  # The values install saved went with the backup, so none is guessed here;
+  # an empty binding is most likely install's, and without it no key
+  # switches input sources once Ctrl+Shift is gone.
+  local key
+  for key in "${SWITCH_KEYS[@]}"; do
+    [ "$(gs_get "$key" 2>/dev/null)" = "$SWITCH_OFF" ] || continue
+    warn "GNOME's input-source switch shortcut $key is still off; set it in Settings > Keyboard > Keyboard Shortcuts > Typing, or run: gsettings reset $KB_SCHEMA $key"
+  done
 }
 
 uninstall_main() {
