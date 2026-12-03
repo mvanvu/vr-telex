@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Remove vr-telex for the current user and restore what install.sh saved
-# (spec B8, AC-6): input sources, ~/.xinputrc and the other changed files,
-# and fcitx5 when it ran before. Files that did not exist before install
+# (spec B8, AC-6): input sources, GNOME's input-source switch shortcuts,
+# ~/.xinputrc and the other changed files, and fcitx5 when it ran before. Files that did not exist before install
 # are removed; nothing else is touched. An install under the old name
 # vr-talex (D37) is removed the same way, from the backup it saved.
 set -euo pipefail

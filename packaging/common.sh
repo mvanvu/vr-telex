@@ -18,6 +18,15 @@ FCITX_UNIT=fcitx5.service
 IBUS_GNOME_UNIT=org.freedesktop.IBus.session.GNOME.service
 TIMEOUT=${VR_TELEX_TIMEOUT:-10}
 
+# GNOME's own input-source switch shortcuts (D33: often Ctrl+Space). Install
+# turns them off, so Ctrl+Shift is the only key that switches between
+# Vietnamese and English (D-FB-3); the input-sources list is not touched for
+# this. They are saved and restored like the input sources.
+KB_SCHEMA=org.gnome.desktop.wm.keybindings
+SWITCH_KEYS=(switch-input-source switch-input-source-backward)
+# An empty binding list, as gsettings reads it back.
+SWITCH_OFF='@as []'
+
 # The project was first published as vr-talex (D37). These names exist only
 # to find and retire such an install; nothing is ever written under them.
 LEGACY_NAME=vr-talex
@@ -230,18 +239,28 @@ wait_pid_exit() {
 
 # --- gsettings ---------------------------------------------------------------
 
-gs_get() { gsettings get "$SCHEMA" "$1"; }
+# The schema of a key install saves.
+gs_schema() {
+  case "$1" in
+    switch-input-source | switch-input-source-backward) printf '%s' "$KB_SCHEMA" ;;
+    *) printf '%s' "$SCHEMA" ;;
+  esac
+}
+
+gs_get() { gsettings get "$(gs_schema "$1")" "$1"; }
 
 # The schema default, read without touching the user's settings.
-gs_default() { GSETTINGS_BACKEND=memory gsettings get "$SCHEMA" "$1"; }
+gs_default() { GSETTINGS_BACKEND=memory gsettings get "$(gs_schema "$1")" "$1"; }
 
 # Write a value; a value equal to the default is written as a reset, so a
 # key the user never set ends up unset again.
 gs_put() {
+  local schema
+  schema=$(gs_schema "$1")
   if [ "$2" = "$(gs_default "$1")" ]; then
-    gsettings reset "$SCHEMA" "$1"
+    gsettings reset "$schema" "$1"
   else
-    gsettings set "$SCHEMA" "$1" "$2"
+    gsettings set "$schema" "$1" "$2"
   fi
 }
 
@@ -260,7 +279,8 @@ without_vr() { without_source "$1" "$VR_SOURCE"; }
 
 # Restore one key. When it still holds what install wrote, the saved value
 # comes back; when the user changed it since (a layout added, another
-# source selected), only the vr-telex entry is taken out.
+# source selected), only the vr-telex entry is taken out of a source list,
+# and a switch shortcut the user set again is kept as it is.
 gs_restore() {
   local key=$1 saved=$2 installed=$3 cur new
   cur=$(gs_get "$key") || return 1
@@ -271,6 +291,12 @@ gs_restore() {
     # would return the status the trap started with.
     return $?
   fi
+  case "$key" in
+    switch-input-source | switch-input-source-backward)
+      say "kept your change to GNOME's input-source switch shortcut ($key)"
+      return 0
+      ;;
+  esac
   new=$(without_vr "$cur")
   [ "$new" = "$cur" ] && return 0
   gs_put "$key" "$new" || return 1
@@ -324,7 +350,7 @@ load_manifest() {
       dir) check_rel "$a" && M_DIRS+=("$a") ;;
       gs)
         case "$a" in
-          sources | mru-sources) ;;
+          sources | mru-sources | switch-input-source | switch-input-source-backward) ;;
           *) die "corrupt backup manifest (key $a)" ;;
         esac
         M_GS_KEYS+=("$a")
@@ -415,6 +441,21 @@ installed_gs() {
   done <"$BACKUP_DIR/installed.gs"
 }
 
+# Record the value install writes to one key in installed.gs, replacing an
+# earlier record of that key only. A record that already holds the value is
+# left as it is, so a re-run does not rewrite the file.
+record_installed_gs() {
+  local key=$1 val=$2 f=$BACKUP_DIR/installed.gs k v out=''
+  [ "$(installed_gs "$key")" = "$val" ] && return 0
+  if [ -f "$f" ]; then
+    while IFS=$'\t' read -r k v || [ -n "$k" ]; do
+      [ "$k" = "$key" ] || out+="$k"$'\t'"$v"$'\n'
+    done <"$f"
+  fi
+  out+="$key"$'\t'"$val"$'\n'
+  printf '%s' "$out" >"$f.tmp" && mv -f -- "$f.tmp" "$f" || die "cannot record $key in $BACKUP_DIR"
+}
+
 # Bring one managed path back to its pre-install state. Appends to
 # RESTORE_FAILED on any failure; never deletes a file before its
 # replacement is in place, never drops a version the user wrote.
@@ -463,12 +504,17 @@ restore_all() {
 
   # Input sources first, so the shell leaves the vr-telex source while the
   # daemon still answers; mru-sources before sources, because gnome-shell
-  # activates the head of the MRU list when sources changes.
-  for key in mru-sources sources; do
+  # activates the head of the MRU list when sources changes. The switch
+  # shortcuts follow; a backup made before install saved them has none.
+  for key in mru-sources sources "${SWITCH_KEYS[@]}"; do
     for i in "${!M_GS_KEYS[@]}"; do
       [ "${M_GS_KEYS[$i]}" = "$key" ] || continue
-      gs_restore "$key" "${M_GS_VALS[$i]}" "$(installed_gs "$key")" ||
-        RESTORE_FAILED+=("input sources ($key)")
+      if ! gs_restore "$key" "${M_GS_VALS[$i]}" "$(installed_gs "$key")"; then
+        case "$key" in
+          mru-sources | sources) RESTORE_FAILED+=("input sources ($key)") ;;
+          *) RESTORE_FAILED+=("GNOME's input-source switch shortcut ($key)") ;;
+        esac
+      fi
     done
   done
 
@@ -1036,6 +1082,25 @@ backup_state() {
   say "saved the current setup to $BACKUP_DIR"
 }
 
+# Save GNOME's switch shortcuts before the first run that turns them off:
+# on a first install, and on a re-run over a backup made before install
+# turned them off. A saved value is never replaced, so uninstall returns to
+# the shortcuts the user had before vr-telex. A key gsettings cannot read
+# (no GNOME schema) is neither saved nor changed (clear_switch_keys).
+backup_switch_keys() {
+  local key v add=''
+  for key in "${SWITCH_KEYS[@]}"; do
+    grep -q -- "^gs"$'\t'"$key"$'\t' "$MANIFEST" && continue
+    v=$(gs_get "$key" 2>/dev/null) || continue
+    add+="gs"$'\t'"$key"$'\t'"$v"$'\n'
+  done
+  [ -n "$add" ] || return 0
+  # A manifest without a final newline would join its last line to ours.
+  if [ -n "$(tail -c 1 -- "$MANIFEST")" ]; then add=$'\n'"$add"; fi
+  { cat -- "$MANIFEST" && printf '%s' "$add"; } >"$MANIFEST.tmp" && mv -f -- "$MANIFEST.tmp" "$MANIFEST" ||
+    die "cannot save the switch shortcuts in $BACKUP_DIR"
+}
+
 # Write src to dst atomically with mode; returns 0 when dst changed and 1
 # when it already matched.
 put_file() {
@@ -1189,7 +1254,8 @@ select_source() {
     sources="[$VR_SOURCE]"
   fi
   # Recorded first: uninstall compares against it to keep later user edits.
-  printf 'mru-sources\t%s\nsources\t%s\n' "$mru" "$sources" >"$BACKUP_DIR/installed.gs"
+  record_installed_gs mru-sources "$mru"
+  record_installed_gs sources "$sources"
   gsettings set "$SCHEMA" mru-sources "$mru"
   gsettings set "$SCHEMA" sources "$sources"
   say "added the Vietnamese (Telex) input source and put it first"
@@ -1218,17 +1284,22 @@ reselect_source() {
   say "put the Vietnamese (Telex) input source first again"
 }
 
-# The user's own input-source switch shortcut (D33: often Ctrl+Space, not
-# the Super+Space default), or a neutral name when it cannot be read.
-switch_shortcut() {
-  local v first
-  v=$(gsettings get org.gnome.desktop.wm.keybindings switch-input-source 2>/dev/null) || v=''
-  first=${v#"['"}
-  first=${first%%"'"*}
-  case "$v" in
-    "['"?*) printf 'the shortcut %s' "$(printf '%s' "$first" | tr -cd '[:print:]')" ;;
-    *) printf 'the input-source switch shortcut' ;;
-  esac
+# Turn GNOME's input-source switch shortcuts off, so no key but Ctrl+Shift
+# switches between Vietnamese and English (D-FB-3). Every run does it, also
+# when the user set one again since. Recorded first, like the input sources,
+# so uninstall can tell a shortcut the user set since from install's value.
+clear_switch_keys() {
+  local key cur changed=0
+  for key in "${SWITCH_KEYS[@]}"; do
+    cur=$(gs_get "$key" 2>/dev/null) || continue
+    record_installed_gs "$key" "$SWITCH_OFF"
+    [ "$cur" = "$SWITCH_OFF" ] && continue
+    gsettings set "$KB_SCHEMA" "$key" "$SWITCH_OFF" || die "could not turn off GNOME's shortcut $key"
+    changed=1
+  done
+  if [ "$changed" = 1 ]; then
+    say "turned off GNOME's input-source switch shortcuts; $UNINSTALL_CMD turns them back on"
+  fi
 }
 
 # Files of an install whose backup is gone: taking them as the "original"
@@ -1260,7 +1331,7 @@ unit_state() {
 }
 
 legacy_snapshot() {
-  local f r
+  local f r key v
   mkdir -p -- "$DATA_HOME" || die "cannot create $DATA_HOME"
   MIG_SNAP=$(mktemp -d "$DATA_HOME/.vr-telex-migrate.XXXXXX") || die "cannot write in $DATA_HOME"
   mkdir -m 0700 -- "$MIG_SNAP/files"
@@ -1276,7 +1347,12 @@ legacy_snapshot() {
       printf 'absent\t%s\n' "$r"
     fi
   done >"$MIG_SNAP/list"
-  printf 'mru-sources\t%s\nsources\t%s\n' "$(gs_get mru-sources)" "$(gs_get sources)" >"$MIG_SNAP/gs"
+  {
+    printf 'mru-sources\t%s\nsources\t%s\n' "$(gs_get mru-sources)" "$(gs_get sources)"
+    for key in "${SWITCH_KEYS[@]}"; do
+      if v=$(gs_get "$key" 2>/dev/null); then printf '%s\t%s\n' "$key" "$v"; fi
+    done
+  } >"$MIG_SNAP/gs"
   { unit_state "$LEGACY_UNIT" && unit_state "$UNIT"; } >"$MIG_SNAP/units"
   if exists "$STATE_DIR"; then
     cp -a -- "$STATE_DIR" "$MIG_SNAP/state" || die "cannot save $STATE_DIR"
@@ -1289,9 +1365,9 @@ legacy_snapshot() {
 restore_legacy() {
   local fail=0 k v st r u en act svc_rel
   [ -n "$MIG_SNAP" ] && [ -f "$MIG_SNAP/list" ] || return 1
-  # Input sources first, as in restore_all. A key already holding its saved
-  # value is left alone, and one saved at its default is reset, so a key the
-  # user never set stays unset.
+  # Input sources first, as in restore_all, then the switch shortcuts. A key
+  # already holding its saved value is left alone, and one saved at its
+  # default is reset, so a key the user never set stays unset.
   while IFS=$'\t' read -r k v; do
     [ "$(gs_get "$k")" = "$v" ] && continue
     gs_put "$k" "$v" || fail=1
@@ -1417,6 +1493,7 @@ install_main() {
     fi
     backup_state
   fi
+  backup_switch_keys
   ROLLBACK=1
   install_files
   if [ "$MIGRATING" = 1 ]; then migrate_live; fi
@@ -1426,6 +1503,7 @@ install_main() {
   else
     select_source
   fi
+  clear_switch_keys
   start_daemon
   health_check
   ROLLBACK=0
@@ -1435,8 +1513,8 @@ install_main() {
   fi
   # The shell's current source cannot be read back from here (no Eval), so
   # this says what to look for instead of claiming it is selected (BASE-48).
-  say "installed; the top bar shows vi or en while Vietnamese (Telex) is the current source ($(switch_shortcut) switches sources)"
-  say "Ctrl+Shift switches between Vietnamese and English"
+  say "installed; the top bar shows vi or en while Vietnamese (Telex) is the current source"
+  say "Ctrl+Shift is the only switch between Vietnamese and English"
   print_recovery
 }
 

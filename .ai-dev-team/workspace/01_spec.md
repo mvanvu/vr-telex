@@ -70,5 +70,5 @@ then `vr-telex-setup` as the user.
 # FB-3 — Ctrl+Shift is the only toggle (user 11:57)
 Ctrl+Space still switches VI/EN because it is GNOME's input-source switch shortcut (xkb:us ↔ vr-telex). D-FB-3.
 - AC-10: after `vr-telex-setup` / `./install.sh`, GNOME's switch-input-source and switch-input-source-backward bindings are empty, so no key but Ctrl+Shift changes VI/EN; the previous values are saved.
-- AC-11: `vr-telex-setup --remove` / `./uninstall.sh` restore the saved bindings (a value the user changed since is kept, like the other recorded settings); re-running setup does not overwrite the saved original.
+- AC-11: `vr-telex-setup --remove` / `./uninstall.sh` restore the saved bindings; a value the user changed since install is kept (keep-user-edits rule); a re-run of setup never overwrites the saved original; migration paths (vr-talex, package mode) keep working.
 - AC-12: the install message no longer tells the user a switch shortcut works; README says Ctrl+Shift is the only toggle and how to get the GNOME shortcut back.

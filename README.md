@@ -152,8 +152,10 @@ after the next login. It:
    unit;
 3. makes the input sources English (US) and "Vietnamese (Telex)" and selects
    Vietnamese (Telex);
-4. saves the previous setup (input sources, fcitx5 state, the files it replaces) under
-   `~/.local/share/vr-telex/backup/`.
+4. turns off GNOME's input-source switch shortcuts, so Ctrl+Shift is the only VI/EN
+   switch (see [Usage](#usage));
+5. saves the previous setup (input sources, those shortcuts, fcitx5 state, the files it
+   replaces) under `~/.local/share/vr-telex/backup/`.
 
 If the daemon does not come up healthy, install rolls everything back and exits
 non-zero. Running it again changes no file; it only restarts the daemon (about 1 s).
@@ -182,8 +184,22 @@ put back and started again. `./uninstall.sh` also removes a vr-talex install dir
 
 | Keys | Effect |
 |---|---|
-| Ctrl+Space | Switch input source between English (US) and Vietnamese (Telex). This is GNOME's "switch input source" shortcut; on stock GNOME it is Super+Space, so set it to Ctrl+Space in Settings > Keyboard if you want that. |
-| Ctrl+Shift, tapped alone | With Vietnamese (Telex) selected: toggle Vietnamese and English. The top-bar indicator shows `vi` or `en`. Ctrl+Shift+T, Ctrl+Shift+C and other shortcuts are not affected. |
+| Ctrl+Shift, tapped alone | With Vietnamese (Telex) selected: toggle Vietnamese and English. This is the only VI/EN switch. The top-bar indicator shows `vi` or `en`. Ctrl+Shift+T, Ctrl+Shift+C and other shortcuts are not affected. |
+
+Install turns off GNOME's own "switch input source" shortcuts (Super+Space on stock GNOME,
+often set to Ctrl+Space) and their backward pair, so no other key switches between
+Vietnamese and English. The input sources themselves stay as they are; pick another one
+from the top-bar menu. Install saves the shortcuts first, and `./uninstall.sh` or
+`vr-telex-setup --remove` turns them back on (a shortcut you set again after install is
+kept as you set it). To get the GNOME shortcut back while vr-telex stays installed, set it
+in Settings > Keyboard > Keyboard Shortcuts > Typing, or for example:
+
+```sh
+gsettings set org.gnome.desktop.wm.keybindings switch-input-source "['<Control>space']"
+gsettings set org.gnome.desktop.wm.keybindings switch-input-source-backward "['<Shift><Control>space']"
+```
+
+Running the install again turns them off again.
 
 With English (US) selected the IME is off and keys pass through unchanged. The word being
 typed is shown underlined and committed at the next space, punctuation or focus change.
@@ -240,7 +256,8 @@ and `THIRD-PARTY-NOTICES.md`); nothing is read or downloaded at run time.
 ./uninstall.sh
 ```
 
-Stops and removes everything install wrote, restores the saved input sources and files,
+Stops and removes everything install wrote, restores the saved input sources, GNOME's
+input-source switch shortcuts and files,
 and starts fcitx5 again if it was in use and is still installed. A file you changed after
 install is kept as `<file>.vr-telex-saved-<date>` (with a warning) before the original
 is restored.

@@ -30,7 +30,8 @@ SCENARIOS=(fresh_fcitx5 fresh_no_fcitx5 empty_sources broken_daemon root_refused
   legacy_source_order legacy_runtime_cleanup uninstall_legacy_runtime_cleanup legacy_newer_mode
   setup_fresh setup_root_refused setup_usage setup_no_package setup_broken_daemon setup_from_source
   install_after_setup setup_unit_override setup_remove_without_backup setup_legacy_migrate
-  setup_legacy_keep_selection setup_from_source_edited setup_legacy_then_override)
+  setup_legacy_keep_selection setup_from_source_edited setup_legacy_then_override
+  switch_keys_off switch_keys_user_edit switch_keys_upgrade switch_keys_default)
 # A HOME with a space, an ampersand and a quote (special_home scenario).
 SPECIAL_HOME_NAME="h o&m'e"
 
@@ -148,11 +149,14 @@ no_owner() { ! has_owner "$1"; }
 # With "noibus" the IBus address files' content is left out (a restarted
 # fcitx5 rewrites them with its new pid).
 snap() {
-  local out=$1 mode=${2:-}
+  local out=$1 mode=${2:-} kf='*/glib-2.0/settings/keyfile'
   (
     cd "$HOME"
     find . -mindepth 1 -printf '%y %m %p -> %l\n' | LC_ALL=C sort
-    find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+    find . -type f ! -path "$kf" -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+    find . -type f -path "$kf" | LC_ALL=C sort | while IFS= read -r f; do
+      printf '%s  %s (without empty groups)\n' "$(norm_keyfile "$f" | sha256sum | cut -d' ' -f1)" "$f"
+    done
   ) | if [ "$mode" = noibus ]; then grep -v 'ibus/bus/.*-unix-' ; else cat; fi >"$out"
 }
 same_snap() {
@@ -162,6 +166,26 @@ same_snap() {
 
 keyfile() { printf '%s\n' "$XDG_CONFIG_HOME/glib-2.0/settings/keyfile"; }
 gs() { gsettings get org.gnome.desktop.input-sources "$1"; }
+kb() { gsettings get org.gnome.desktop.wm.keybindings "$1"; }
+
+# The keyfile backend keeps a group header once its last key is reset (dconf
+# keeps nothing), so keyfiles are compared without empty groups and blank
+# lines; every key and value, and their order, still count.
+norm_keyfile() {
+  [ -f "$1" ] || return 0
+  awk '/^\[/ { hdr = $0; next } /^$/ { next } { if (hdr != "") { print hdr; hdr = "" } print }' "$1"
+}
+same_kf() { diff -u <(norm_keyfile "$1") <(norm_keyfile "$(keyfile)"); }
+
+# FB-3: GNOME's own input-source switch shortcuts are off after install.
+expect_switch_keys_off() {
+  check "GNOME switch-input-source shortcut off" [ "$(kb switch-input-source)" = "@as []" ]
+  check "GNOME switch-input-source-backward shortcut off" [ "$(kb switch-input-source-backward)" = "@as []" ]
+}
+expect_switch_keys_back() {
+  check "switch-input-source back to the user's Ctrl+Space" [ "$(kb switch-input-source)" = "['<Control>space']" ]
+  check "switch-input-source-backward back to the user's Shift+Ctrl+Space" [ "$(kb switch-input-source-backward)" = "['<Shift><Control>space']" ]
+}
 
 addr_file_pid_is() {
   local pid=$1 f
@@ -179,6 +203,9 @@ pre_state_fcitx5() {
   printf '# im-config(8) generated on Thu, 12 Nov 2026 19:56:21 +0700\nrun_im fcitx5\n# im-config signature: efffcf4aa45dc22a042431202d07e026  -\n' >"$HOME/.xinputrc"
   mkdir -p "$XDG_CONFIG_HOME/environment.d"
   printf 'FOO=bar\n' >"$XDG_CONFIG_HOME/environment.d/90-other.conf"
+  # The user's own switch shortcut (D33), which install turns off (FB-3).
+  gsettings set org.gnome.desktop.wm.keybindings switch-input-source "['<Control>space']"
+  gsettings set org.gnome.desktop.wm.keybindings switch-input-source-backward "['<Shift><Control>space']"
   fcitx5 -d
 }
 
@@ -251,8 +278,13 @@ t_fresh_fcitx5() {
 [org/gnome/desktop/input-sources]
 sources=[('xkb', 'us'), ('ibus', 'vr-telex')]
 mru-sources=[('ibus', 'vr-telex'), ('xkb', 'us')]
+
+[org/gnome/desktop/wm/keybindings]
+switch-input-source=[]
+switch-input-source-backward=[]
 EOF
   check "pre-existing xinputrc backed up byte for byte" cmp -s "$T8_SANDBOX/pre.xinputrc" "$XDG_DATA_HOME/vr-telex/backup/files/.xinputrc"
+  expect_switch_keys_off
   check "daemon started only after vr-telex was first in mru-sources (D33)" started_with_vr_head 0
   local main1 calls1
   main1=$(systemctl --user show -p MainPID --value vr-telex.service)
@@ -263,7 +295,7 @@ EOF
   check "second install exits 0" run_install
   snap "$T8_SANDBOX/inst2.snap" noibus
   check "second install changes no file (snapshot identical)" same_snap "$T8_SANDBOX/inst1.snap" "$T8_SANDBOX/inst2.snap"
-  check "second install leaves the keyfile byte-identical" cmp "$T8_SANDBOX/inst1.keyfile" "$(keyfile)"
+  check "second install leaves the keyfile byte-identical" same_kf "$T8_SANDBOX/inst1.keyfile"
   # D33: the shell may have kept another source current; only a daemon
   # reconnect makes it read mru-sources again, so a re-run restarts it.
   check "second install restarted the daemon (shell re-reads mru-sources)" [ "$(systemctl --user show -p MainPID --value vr-telex.service)" != "$main1" ]
@@ -274,8 +306,9 @@ EOF
   check "uninstall exits 0" run_uninstall
   snap "$T8_SANDBOX/post.snap" noibus
   check "files restored exactly (snapshot = pre-install)" same_snap "$T8_SANDBOX/pre.snap" "$T8_SANDBOX/post.snap"
-  check "keyfile restored byte for byte" cmp "$T8_SANDBOX/pre.keyfile" "$(keyfile)"
+  check "keyfile restored byte for byte" same_kf "$T8_SANDBOX/pre.keyfile"
   check "sources back to [('xkb', 'us')]" [ "$(gs sources)" = "[('xkb', 'us')]" ]
+  expect_switch_keys_back
   check "fcitx5 started again and owns org.fcitx.Fcitx5" has_owner org.fcitx.Fcitx5
   local npid
   npid=$(owner_pid org.fcitx.Fcitx5 || echo none)
@@ -294,6 +327,10 @@ t_fresh_no_fcitx5() {
 [org/gnome/desktop/input-sources]
 sources=[('xkb', 'us'), ('xkb', 'de'), ('ibus', 'vr-telex')]
 mru-sources=[('ibus', 'vr-telex'), ('xkb', 'us'), ('xkb', 'de')]
+
+[org/gnome/desktop/wm/keybindings]
+switch-input-source=[]
+switch-input-source-backward=[]
 EOF
   check "uninstall exits 0" run_uninstall
   snap "$T8_SANDBOX/post.snap"
@@ -306,13 +343,16 @@ t_empty_sources() {
   # Keys never set: uninstall must reset them, not write explicit defaults.
   mkdir -p "$HOME/.local/bin"
   printf 'keep me\n' >"$HOME/.local/bin/other-tool"
-  local before_rec
+  local before_rec before_kb
   before_rec=$(gsettings list-recursively org.gnome.desktop.input-sources)
+  before_kb=$(gsettings list-recursively org.gnome.desktop.wm.keybindings)
   snap "$T8_SANDBOX/pre.snap"
   check "install exits 0" run_install
   check "vr-telex is the only source" [ "$(gs sources)" = "[('ibus', 'vr-telex')]" ]
   check "uninstall exits 0" run_uninstall
   check "gsettings values back to defaults" [ "$(gsettings list-recursively org.gnome.desktop.input-sources)" = "$before_rec" ]
+  check "switch shortcuts back to the defaults" [ "$(gsettings list-recursively org.gnome.desktop.wm.keybindings)" = "$before_kb" ]
+  check "switch shortcuts no longer set in the keyfile" sh -c "! grep -q '^switch-input-source' '$(keyfile)' 2>/dev/null"
   check "sources key no longer set in the keyfile" sh -c "! grep -q '^sources=' '$(keyfile)' 2>/dev/null"
   # The keyfile backend keeps an empty file once it has written; drop it from
   # the comparison, the values are checked above.
@@ -335,7 +375,8 @@ t_broken_daemon() {
   check "the failing daemon was started with vr-telex selected (the rollback had sources to undo)" started_with_vr_head 0
   snap "$T8_SANDBOX/post.snap" noibus
   check "rollback restored every file" same_snap "$T8_SANDBOX/pre.snap" "$T8_SANDBOX/post.snap"
-  check "sources and mru-sources restored exactly (keyfile byte-identical)" cmp "$T8_SANDBOX/pre.keyfile" "$(keyfile)"
+  check "sources and mru-sources restored exactly (keyfile byte-identical)" same_kf "$T8_SANDBOX/pre.keyfile"
+  expect_switch_keys_back
   check "fcitx5 runs again after rollback" has_owner org.fcitx.Fcitx5
   expect_no_vr_telex_left
 }
@@ -640,7 +681,7 @@ t_reselect_on_rerun() {
   check "uninstall exits 0" run_uninstall
   snap "$T8_SANDBOX/post.snap" noibus
   check "files restored exactly" same_snap "$T8_SANDBOX/pre.snap" "$T8_SANDBOX/post.snap"
-  check "keyfile restored byte for byte" cmp "$T8_SANDBOX/pre.keyfile" "$(keyfile)"
+  check "keyfile restored byte for byte" same_kf "$T8_SANDBOX/pre.keyfile"
   expect_no_vr_telex_left
 }
 
@@ -660,8 +701,8 @@ t_reselect_keeps_user_edits() {
   check "second install exits 0" [ "$rc" = 0 ]
   check "mru-sources: vr-telex first, the user's order kept" [ "$(gs mru-sources)" = "[('ibus', 'vr-telex'), ('xkb', 'de'), ('xkb', 'us')]" ]
   check "installed.gs not rewritten by the re-run" [ "$(cat "$XDG_DATA_HOME/vr-telex/backup/installed.gs")" = "$rec1" ]
-  check "install names the user's switch shortcut (D33)" grep -qF '<Control>space' <<<"$out"
-  check "install does not name Super+Space" sh -c '! printf "%s\n" "$1" | grep -q "Super+Space"' _ "$out"
+  # FB-3 replaces D33's hint: the switch shortcut is off, so none is named.
+  check "install names no switch shortcut (AC-12)" sh -c '! printf "%s\n" "$1" | grep -Eq "<Control>space|Super|switches sources"' _ "$out"
   check "uninstall exits 0" run_uninstall
   check "sources keep the user's layout" [ "$(gs sources)" = "[('xkb', 'us'), ('xkb', 'de')]" ]
   check "mru-sources keep the user's layout first" [ "$(gs mru-sources)" = "[('xkb', 'de'), ('xkb', 'us')]" ]
@@ -683,7 +724,7 @@ t_reselect_rerun_failure() {
   check "says it rolled back" grep -qi 'rolled back' <<<"$out"
   snap "$T8_SANDBOX/post.snap" noibus
   check "back to the pre-install files" same_snap "$T8_SANDBOX/pre.snap" "$T8_SANDBOX/post.snap"
-  check "keyfile restored byte for byte" cmp "$T8_SANDBOX/pre.keyfile" "$(keyfile)"
+  check "keyfile restored byte for byte" same_kf "$T8_SANDBOX/pre.keyfile"
   check "fcitx5 runs again" has_owner org.fcitx.Fcitx5
   expect_no_vr_telex_left
 }
@@ -981,6 +1022,7 @@ t_legacy_migrate() {
   check "~/.local/share/vr-talex removed" [ ! -e "$XDG_DATA_HOME/vr-talex" ]
   check "sources: vr-talex renamed in place" [ "$(gs sources)" = "[('xkb', 'us'), ('ibus', 'vr-telex')]" ]
   expect_installed
+  expect_switch_keys_off
   check "VI/EN mode carried over" [ "$(cat "$XDG_STATE_HOME/vr-telex/mode" 2>/dev/null)" = EN ]
   local b="$XDG_DATA_HOME/vr-telex/backup"
   check "backup manifest names no vr-talex" sh -c "! grep -q vr-talex '$b/manifest'"
@@ -1002,13 +1044,14 @@ t_legacy_migrate() {
   check "second install finds nothing of vr-talex" sh -c '! printf "%s" "$1" | grep -q vr-talex' _ "$out"
   snap "$T8_SANDBOX/inst2.snap" noibus
   check "second install changes no file" same_snap "$T8_SANDBOX/inst1.snap" "$T8_SANDBOX/inst2.snap"
-  check "second install leaves the keyfile byte-identical" cmp "$T8_SANDBOX/inst1.keyfile" "$(keyfile)"
+  check "second install leaves the keyfile byte-identical" same_kf "$T8_SANDBOX/inst1.keyfile"
   check "second install did not stop, start or change vr-talex" sh -c "tail -n +$((calls1 + 1)) '$XDG_RUNTIME_DIR/stub-calls.log' | grep -Eq '^systemctl --user (disable|enable|stop|start|restart) .*vr-talex' && exit 1 || exit 0"
 
   check "uninstall exits 0" run_uninstall
   snap "$T8_SANDBOX/post.snap" noibus
   check "files back to the state before vr-talex" same_snap "$T8_SANDBOX/pre.snap" "$T8_SANDBOX/post.snap"
-  check "keyfile back to the state before vr-talex" cmp "$T8_SANDBOX/pre.keyfile" "$(keyfile)"
+  expect_switch_keys_back
+  check "keyfile back to the state before vr-talex" same_kf "$T8_SANDBOX/pre.keyfile"
   check "fcitx5 started again" has_owner org.fcitx.Fcitx5
   expect_no_vr_telex_left
 }
@@ -1033,7 +1076,8 @@ t_legacy_rollback() {
   check "the new daemon was started with vr-telex first (there was something to undo)" started_with_vr_head 0
   snap "$T8_SANDBOX/post.snap" noibus
   check "every file back to the vr-talex install" same_snap "$T8_SANDBOX/legacy.snap" "$T8_SANDBOX/post.snap"
-  check "input sources back to vr-talex (keyfile byte-identical)" cmp "$T8_SANDBOX/legacy.keyfile" "$(keyfile)"
+  check "input sources back to vr-talex (keyfile byte-identical)" same_kf "$T8_SANDBOX/legacy.keyfile"
+  expect_switch_keys_back
   main=$(systemctl --user show -p MainPID --value vr-talex.service)
   check "vr-talex unit active again" systemctl --user is-active --quiet vr-talex.service
   check "vr-talex unit enabled again" systemctl --user is-enabled --quiet vr-talex.service
@@ -1048,7 +1092,7 @@ t_legacy_rollback() {
   check "uninstall exits 0" run_uninstall
   snap "$T8_SANDBOX/end.snap" noibus
   check "files back to the state before vr-talex" same_snap "$T8_SANDBOX/pre.snap" "$T8_SANDBOX/end.snap"
-  check "keyfile back to the state before vr-talex" cmp "$T8_SANDBOX/pre.keyfile" "$(keyfile)"
+  check "keyfile back to the state before vr-talex" same_kf "$T8_SANDBOX/pre.keyfile"
 }
 
 # A vr-telex backup made from the vr-talex one, with the saved sources
@@ -1165,7 +1209,7 @@ t_uninstall_legacy() {
   legacy_files_gone
   snap "$T8_SANDBOX/post.snap" noibus
   check "files back to the state before vr-talex" same_snap "$T8_SANDBOX/pre.snap" "$T8_SANDBOX/post.snap"
-  check "keyfile back to the state before vr-talex" cmp "$T8_SANDBOX/pre.keyfile" "$(keyfile)"
+  check "keyfile back to the state before vr-talex" same_kf "$T8_SANDBOX/pre.keyfile"
   check "fcitx5 started again" has_owner org.fcitx.Fcitx5
   expect_no_vr_telex_left
 }
@@ -1290,7 +1334,7 @@ t_legacy_rollback_default_key() {
   check "install exits non-zero" [ "$rc" -ne 0 ]
   check "rolled back to vr-talex" grep -q 'vr-talex runs again' <<<"$out"
   check "mru-sources not set in the keyfile" sh -c "! grep -q '^mru-sources=' '$(keyfile)'"
-  check "keyfile byte-identical to before the run" cmp "$T8_SANDBOX/legacy.keyfile" "$(keyfile)"
+  check "keyfile byte-identical to before the run" same_kf "$T8_SANDBOX/legacy.keyfile"
 }
 
 t_legacy_source_order() {
@@ -1482,7 +1526,14 @@ t_setup_fresh() {
 [org/gnome/desktop/input-sources]
 sources=[('xkb', 'us'), ('ibus', 'vr-telex')]
 mru-sources=[('ibus', 'vr-telex'), ('xkb', 'us')]
+
+[org/gnome/desktop/wm/keybindings]
+switch-input-source=[]
+switch-input-source-backward=[]
 EOF
+  check "setup says Ctrl+Shift is the only switch (AC-12)" grep -q 'Ctrl+Shift is the only switch' <<<"$out"
+  check "setup offers no switch shortcut (AC-12)" sh -c '! printf "%s\n" "$1" | grep -Eq "switches sources|<Control>space"' _ "$out"
+  expect_switch_keys_off
   check "daemon started only after vr-telex was first in mru-sources (D33)" started_with_vr_head 0
   check "recovery path names vr-telex-setup --remove" grep -q "then 'vr-telex-setup --remove'" <<<"$out"
   check "package files untouched" [ "$(pkg_sum)" = "$sum0" ]
@@ -1494,7 +1545,7 @@ EOF
   check "second setup exits 0" run_setup
   snap "$T8_SANDBOX/inst2.snap" noibus
   check "second setup changes no file" same_snap "$T8_SANDBOX/inst1.snap" "$T8_SANDBOX/inst2.snap"
-  check "second setup leaves the keyfile byte-identical" cmp "$T8_SANDBOX/inst1.keyfile" "$(keyfile)"
+  check "second setup leaves the keyfile byte-identical" same_kf "$T8_SANDBOX/inst1.keyfile"
   check "second setup restarted the daemon (D33)" [ "$(systemctl --user show -p MainPID --value vr-telex.service)" != "$main1" ]
   check "second setup restarted it with vr-telex first" started_with_vr_head "$calls1"
 
@@ -1504,7 +1555,8 @@ EOF
   check "vr-telex-setup --remove exits 0" [ "$rc" = 0 ]
   snap "$T8_SANDBOX/post.snap" noibus
   check "files restored exactly (snapshot = before setup)" same_snap "$T8_SANDBOX/pre.snap" "$T8_SANDBOX/post.snap"
-  check "keyfile restored byte for byte" cmp "$T8_SANDBOX/pre.keyfile" "$(keyfile)"
+  expect_switch_keys_back
+  check "keyfile restored byte for byte" same_kf "$T8_SANDBOX/pre.keyfile"
   check "unit no longer enabled" sh -c '! systemctl --user is-enabled --quiet vr-telex.service'
   check "fcitx5 started again and owns org.fcitx.Fcitx5" has_owner org.fcitx.Fcitx5
   check "package files untouched" [ "$(pkg_sum)" = "$sum0" ]
@@ -1607,7 +1659,7 @@ t_setup_broken_daemon() {
   check "the failing daemon was started with vr-telex selected" started_with_vr_head 0
   snap "$T8_SANDBOX/post.snap" noibus
   check "rollback restored every file" same_snap "$T8_SANDBOX/pre.snap" "$T8_SANDBOX/post.snap"
-  check "input sources restored exactly" cmp "$T8_SANDBOX/pre.keyfile" "$(keyfile)"
+  check "input sources restored exactly" same_kf "$T8_SANDBOX/pre.keyfile"
   check "unit not left enabled" sh -c '! systemctl --user is-enabled --quiet vr-telex.service'
   check "fcitx5 runs again after rollback" has_owner org.fcitx.Fcitx5
   expect_no_vr_telex_left
@@ -1634,7 +1686,7 @@ t_setup_from_source() {
   check "--remove exits 0" run_setup --remove
   snap "$T8_SANDBOX/post.snap" noibus
   check "files back to the state before the first install" same_snap "$T8_SANDBOX/pre.snap" "$T8_SANDBOX/post.snap"
-  check "keyfile back to the state before the first install" cmp "$T8_SANDBOX/pre.keyfile" "$(keyfile)"
+  check "keyfile back to the state before the first install" same_kf "$T8_SANDBOX/pre.keyfile"
   check "fcitx5 runs again" has_owner org.fcitx.Fcitx5
   expect_no_vr_telex_left
 }
@@ -1655,7 +1707,7 @@ t_install_after_setup() {
   check "uninstall.sh exits 0" run_uninstall
   snap "$T8_SANDBOX/post.snap" noibus
   check "files back to the state before both" same_snap "$T8_SANDBOX/pre.snap" "$T8_SANDBOX/post.snap"
-  check "keyfile back to the state before both" cmp "$T8_SANDBOX/pre.keyfile" "$(keyfile)"
+  check "keyfile back to the state before both" same_kf "$T8_SANDBOX/pre.keyfile"
   expect_no_vr_telex_left
 }
 
@@ -1676,7 +1728,7 @@ expect_override_refused() {
   check "$1: names the overriding unit" grep -qF "$XDG_CONFIG_HOME/systemd/user/vr-telex.service would replace the packaged unit" <<<"$out"
   snap "$T8_SANDBOX/post.snap" noibus
   check "$1: nothing changed" same_snap "$T8_SANDBOX/mid.snap" "$T8_SANDBOX/post.snap"
-  check "$1: keyfile unchanged" cmp "$T8_SANDBOX/mid.keyfile" "$(keyfile)"
+  check "$1: keyfile unchanged" same_kf "$T8_SANDBOX/mid.keyfile"
   check "$1: no systemctl call that changes anything" sh -c "! grep -Eq 'systemctl --user (enable|disable|start|stop|restart)' '$XDG_RUNTIME_DIR/stub-calls.log'"
 }
 
@@ -1738,7 +1790,7 @@ t_setup_from_source_edited() {
   grep -Ev "$keep" "$T8_SANDBOX/pre.snap" >"$T8_SANDBOX/pre.cmp" || true
   grep -Ev "$keep" "$T8_SANDBOX/post.snap" >"$T8_SANDBOX/post.cmp" || true
   check "everything else back to the state before install.sh" same_snap "$T8_SANDBOX/pre.cmp" "$T8_SANDBOX/post.cmp"
-  check "keyfile back to the state before install.sh" cmp "$T8_SANDBOX/pre.keyfile" "$(keyfile)"
+  check "keyfile back to the state before install.sh" same_kf "$T8_SANDBOX/pre.keyfile"
   check "both kept copies still there" sh -c '[ -f "$1" ] && [ -f "$2" ]' _ "$su" "$sb"
 }
 
@@ -1807,7 +1859,7 @@ t_setup_legacy_migrate() {
   check "--remove exits 0" run_setup --remove
   snap "$T8_SANDBOX/post.snap" noibus
   check "files back to the state before vr-talex" same_snap "$T8_SANDBOX/pre.snap" "$T8_SANDBOX/post.snap"
-  check "keyfile back to the state before vr-talex" cmp "$T8_SANDBOX/pre.keyfile" "$(keyfile)"
+  check "keyfile back to the state before vr-talex" same_kf "$T8_SANDBOX/pre.keyfile"
   check "fcitx5 started again" has_owner org.fcitx.Fcitx5
   expect_no_vr_telex_left
 }
@@ -1835,6 +1887,103 @@ t_setup_legacy_keep_selection() {
   check "--remove exits 0" run_setup --remove
   check "sources after --remove" [ "$(gs sources)" = "[('xkb', 'us'), ('xkb', 'fr')]" ]
   check "mru-sources after --remove" [ "$(gs mru-sources)" = "[('xkb', 'us'), ('xkb', 'fr')]" ]
+  expect_no_vr_telex_left
+}
+
+# --- Ctrl+Shift is the only VI/EN switch (FB-3, D-FB-3) ----------------------
+
+t_switch_keys_off() {
+  # AC-10..AC-12: install turns GNOME's input-source switch shortcuts off and
+  # saves them; a re-run keeps the saved originals; uninstall brings them back.
+  pre_state_fcitx5
+  snap "$T8_SANDBOX/pre.snap" noibus
+  cp "$(keyfile)" "$T8_SANDBOX/pre.keyfile"
+  local b="$XDG_DATA_HOME/vr-telex/backup" out rc=0 man1
+  out=$(run_install 2>&1) || rc=$?
+  printf '%s\n' "$out"
+  check "install exits 0" [ "$rc" = 0 ]
+  expect_switch_keys_off
+  check "input sources: only vr-telex added (D-FB-3)" [ "$(gs sources)" = "[('xkb', 'us'), ('ibus', 'vr-telex')]" ]
+  check "manifest saves switch-input-source" grep -qxF "gs	switch-input-source	['<Control>space']" "$b/manifest"
+  check "manifest saves switch-input-source-backward" grep -qxF "gs	switch-input-source-backward	['<Shift><Control>space']" "$b/manifest"
+  check "installed.gs records the value install wrote" grep -qxF "switch-input-source	@as []" "$b/installed.gs"
+  check "installed.gs still records the input sources" grep -qxF "sources	[('xkb', 'us'), ('ibus', 'vr-telex')]" "$b/installed.gs"
+  check "says the GNOME shortcuts are off" grep -q "turned off GNOME's input-source switch shortcuts" <<<"$out"
+  check "says Ctrl+Shift is the only switch" grep -q 'Ctrl+Shift is the only switch' <<<"$out"
+  check "offers no switch shortcut (AC-12)" sh -c '! printf "%s\n" "$1" | grep -Eq "switches sources|<Control>space|Super"' _ "$out"
+  man1=$(cat "$b/manifest")
+
+  # The user sets a shortcut again; a re-run turns it off and keeps the original.
+  gsettings set org.gnome.desktop.wm.keybindings switch-input-source "['<Alt>space']"
+  rc=0
+  out=$(run_install 2>&1) || rc=$?
+  printf '%s\n' "$out"
+  check "re-run exits 0" [ "$rc" = 0 ]
+  expect_switch_keys_off
+  check "re-run keeps the saved originals (manifest unchanged)" [ "$(cat "$b/manifest")" = "$man1" ]
+
+  rc=0
+  out=$(run_uninstall 2>&1) || rc=$?
+  printf '%s\n' "$out"
+  check "uninstall exits 0" [ "$rc" = 0 ]
+  expect_switch_keys_back
+  snap "$T8_SANDBOX/post.snap" noibus
+  check "files restored exactly" same_snap "$T8_SANDBOX/pre.snap" "$T8_SANDBOX/post.snap"
+  check "keyfile restored" same_kf "$T8_SANDBOX/pre.keyfile"
+  expect_no_vr_telex_left
+}
+
+t_switch_keys_user_edit() {
+  # AC-11: a shortcut the user set after install is kept by uninstall; the
+  # one install's value still holds comes back.
+  pre_state_fcitx5
+  check "install exits 0" run_install
+  gsettings set org.gnome.desktop.wm.keybindings switch-input-source "['<Super>space']"
+  local out rc=0
+  out=$(run_uninstall 2>&1) || rc=$?
+  printf '%s\n' "$out"
+  check "uninstall exits 0" [ "$rc" = 0 ]
+  check "the user's later shortcut is kept" [ "$(kb switch-input-source)" = "['<Super>space']" ]
+  check "the untouched one comes back" [ "$(kb switch-input-source-backward)" = "['<Shift><Control>space']" ]
+  check "says it kept the user's change" grep -q "kept your change to GNOME's input-source switch shortcut (switch-input-source)" <<<"$out"
+  check "sources restored" [ "$(gs sources)" = "[('xkb', 'us')]" ]
+  expect_no_vr_telex_left
+}
+
+t_switch_keys_upgrade() {
+  # AC-11: an install made before FB-3 (nothing saved for the shortcuts, which
+  # are still on): a re-run saves them before it turns them off, so
+  # uninstall brings them back.
+  pre_state_fcitx5
+  cp "$(keyfile)" "$T8_SANDBOX/pre.keyfile"
+  check "install exits 0" run_install
+  local b="$XDG_DATA_HOME/vr-telex/backup"
+  perl -ni -e 'print unless /^gs\tswitch-input-source/' "$b/manifest"
+  perl -ni -e 'print unless /^switch-input-source/' "$b/installed.gs"
+  gsettings set org.gnome.desktop.wm.keybindings switch-input-source "['<Control>space']"
+  gsettings set org.gnome.desktop.wm.keybindings switch-input-source-backward "['<Shift><Control>space']"
+  check "re-run exits 0" run_install
+  expect_switch_keys_off
+  check "re-run saved switch-input-source" grep -qxF "gs	switch-input-source	['<Control>space']" "$b/manifest"
+  check "re-run saved switch-input-source-backward" grep -qxF "gs	switch-input-source-backward	['<Shift><Control>space']" "$b/manifest"
+  check "uninstall exits 0" run_uninstall
+  expect_switch_keys_back
+  check "keyfile restored" same_kf "$T8_SANDBOX/pre.keyfile"
+  expect_no_vr_telex_left
+}
+
+t_switch_keys_default() {
+  # Through the packaged setup, with the shortcuts never set: they are off
+  # while installed, and --remove leaves them unset again (the defaults).
+  make_pkg
+  gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us')]"
+  local before
+  before=$(gsettings list-recursively org.gnome.desktop.wm.keybindings)
+  check "vr-telex-setup exits 0" run_setup
+  expect_switch_keys_off
+  check "vr-telex-setup --remove exits 0" run_setup --remove
+  check "keybindings back to the defaults" [ "$(gsettings list-recursively org.gnome.desktop.wm.keybindings)" = "$before" ]
+  check "the shortcuts are no longer set in the keyfile" sh -c "! grep -q '^switch-input-source' '$(keyfile)'"
   expect_no_vr_telex_left
 }
 

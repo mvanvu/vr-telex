@@ -60,3 +60,38 @@ Data path: Hold buffer → `CommitText` after FocusOut/Reset → shell `_onCommi
 - outside the diff: /org/gnome/shell/misc/inputMethod.js from the installed libshell-18.so (focus_out/reset/commit order)
 
 REVIEW_FAIL FB-1
+
+## Re-check round 1 (commit 2a77eab, base cb41300)
+Verdict: APPROVED (code) · SECURE (no open security finding). Earlier findings:
+
+- **1 / 4 (focus-change leak): closed.** `end_word_on_leave` (ime.rs) drops the held part on `reset` and `focus_out` when `takes_preedit` and sends nothing; other Hold clients still commit (B3). Paths: FocusOut → `stop_waiting` + drop; Reset → same; Destroy → context removed, `stop_waiting`, `destroy_context` actions dropped unsent; a FocusIn of another field is always preceded by `vfunc_focus_out` in the installed shell (ClutterInputMethod focuses out first), so drop + timer clear have already run. Timer: `next_event` polls messages before the pause, so a FocusOut/Reset already on the socket wins; Ctrl+Shift / boundary / `set_enabled(false)` end the word → `holds_back` false → `commit_held` is a no-op. Residual risk, accepted under D-FB-2: a pause commit already sent when the click lands within the same few ms can still arrive after the shell moved focus. Red tests (FocusOut leak, pause) failed on cb41300 and pass now.
+- **2 (in-place preedit apps): addressed; the deviation is sound.** The rule I suggested (wait for growth) would bring `mmedia` back in Chrome, because the first bake report looks the same as an in-place one. Acting on the first report and undoing through `preedit_returned` when the cursor comes back to `took_from` gives no letter loss and no stuck Hold for an app that drops its in-place text with the preedit. What the user sees there: the first preedit of a focus flickers once (hidden, shown again); the field is then left alone (`reports_preedit`) until the next focus. Chrome never triggers the undo: baked text keeps the cursor past `took_from`, libibus does not resend an identical report, and a commit or FocusIn clears `took_from`. Residual risk (minor, uncertain): (a) a word-end key or Reset that comes before the app's undo report (within a round trip) still loses the taken letters in such an app; (b) a page that briefly writes an old value back with the cursor at the word start (the async `restore` model) triggers the undo, and FB-1's repeated prefixes come back for that focus. Still unverified on a real LibreOffice.
+- **3: covered as far as possible.** Protocol test `a_controlled_field_that_holds_vietnamese_text_gets_each_letter_once` (character offsets) added; a real-Chrome replay with Vietnamese text before the word and the Shell 46 empty-text report stay as notes (if it is missing, the field behaves as before the fix; no loss).
+
+New in the diff:
+- [minor] crates/fe-ibus/src/session.rs FocusIn handler (~776): it neither clears `pause` nor drops held letters. If a FocusIn ever came without a FocusOut while letters are held, the pause would commit them into the new field. The installed shell always sends FocusOut first, so this is not reachable today. Fix (defensive): `self.stop_waiting(number)` in FocusIn, and drop held letters in `Ime::focus_in` when `takes_preedit`.
+- `Limits.held_commit_pause` is a new public field; every struct literal elsewhere uses `..Limits::default()` (security.rs:390, tests/common), so nothing breaks. The sandbox sets 60 s and the pause test 150 ms with `unasked(pause*4)`, which leaves enough margin.
+- SEC-4: `took_from` is a u32 offset; the surrounding text is still only borrowed; `taken` is zeroized before every overwrite (`commit_held`, `preedit_returned`) and dropped letters are wiped through `forget_word`. No logging added.
+
+### Rule check FB-1 (round 1)
+| Rule | Result | Evidence |
+|---|---|---|
+| D-FB-1 | pass | detect/hide/hold unchanged; in-place undo adds no commit or delete |
+| D-FB-2 | pass | `end_word_on_leave` drops on Reset/FocusOut; `wait_for_pause` → `pause_ended` → `commit_held` after `HELD_COMMIT_PAUSE` 400 ms, only for `gnome-shell` contexts while `holding` |
+| D35 | pass | no DeleteSurroundingText; `caps` unchanged |
+| AC-1 | pass (code) | protocol pause/Vietnamese tests; e2e `controlled` extended (qc runs it) |
+| AC-2 | pass (code) | Telex after toggle and after a pause (`a_word_goes_on_after_a_pause`); BackSpace pass-through unchanged |
+| AC-3 | pass | the timer and the drop apply only when `takes_preedit`; in-place apps keep their preedit (`a_field_that_reports_its_preedit_in_place_keeps_its_preedit`); the plain preedit field gets no pause commit (test) |
+| AC-4 | pass | 3 protocol tests red on cb41300 → green; ime-core drop tests red under mutation |
+| SEC-1 / SEC-2 | pass | no log or Debug added; zeroize on drop and on overwrite |
+| SEC-4 | pass | only `cursor`/`word_start`/`took_from` offsets kept |
+| (a) leak | pass | finding 1/4 closed; residual few-ms race accepted by D-FB-2 |
+| (b) false positive | pass (uncertain on real LibreOffice) | undo path; residual risk noted |
+| (c) focus/toggle reset | pass | `focus_out` clears `takes_preedit`/`reports_preedit`; toggle keeps holding in the same focus (test) |
+| (d) bounded state | pass | one `pause` per session; offsets only |
+| forbid(unsafe_code) | pass | unchanged |
+
+### Files read (round 1)
+crates/fe-ibus/src/lib.rs, crates/fe-ibus/src/session.rs, crates/fe-ibus/tests/common/mod.rs, crates/fe-ibus/tests/protocol.rs (new tests), crates/fe-ibus/tests/security.rs:385-395 (Limits literal), crates/ime-core/src/ime.rs, crates/ime-core/src/shared.rs, tests/e2e/run.sh, tests/e2e/README.md — read; crates/ime-core/tests/taken.rs — skipped (covered by the notes' red/green evidence; the engine paths were read in ime.rs); team files (01_spec, 02_tasks, 05_qc_report, decisions, 04_dev notes §Fix round 1) — notes and D-FB-2 read, the rest skipped (not code).
+
+REVIEW_PASS FB-1
