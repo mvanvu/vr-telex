@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::Poll;
 use std::time::Duration;
 
-use ime_core::{Action, Caps, CtxId, KeyEvent, Mode, ModeWatch, Mods, SharedIme};
+use ime_core::{Action, Caps, CtxId, KeyEvent, MAX_WORD_KEYS, Mode, ModeWatch, Mods, SharedIme};
 use tokio::net::UnixStream;
 use tokio::time::timeout;
 use zbus::connection::{AuthMechanism, Builder};
@@ -126,6 +126,21 @@ impl Shared {
     }
 }
 
+/// The characters `from..to` of `text`, without a copy; `None` when the text
+/// is shorter.
+fn char_span(text: &str, from: u32, to: u32) -> Option<&str> {
+    let mut bounds = text
+        .char_indices()
+        .map(|(at, _)| at)
+        .chain(std::iter::once(text.len()));
+    let first = bounds.nth(usize::try_from(from).ok()?)?;
+    let last = match to.checked_sub(from)? {
+        0 => first,
+        len => bounds.nth(usize::try_from(len - 1).ok()?)?,
+    };
+    text.get(first..last)
+}
+
 fn unique_name(connection: u64) -> String {
     format!(":1.{connection}")
 }
@@ -158,6 +173,17 @@ struct Context {
     client_commit: bool,
     /// A preedit is on the client's screen.
     preedit_shown: bool,
+    /// GNOME Shell's own context (client name `gnome-shell`): what its fields
+    /// report of their text tells when one takes the preedit (D-FB-1).
+    watches_fields: bool,
+    /// `RequireSurroundingText` was sent.
+    asked_surrounding: bool,
+    /// The field's cursor, in characters, from its last report; `None` when
+    /// not known (a selection, or the text changed since). Only the offset is
+    /// kept, never the text (SEC-4).
+    cursor: Option<u32>,
+    /// The cursor when the shown preedit appeared.
+    word_start: Option<u32>,
 }
 
 impl Context {
@@ -584,9 +610,12 @@ impl Session {
                 }
             }
             (None | Some(IBUS_NAME), "CreateInputContext") => {
-                if body.deserialize::<(&str,)>().is_err() {
+                let Ok((client,)) = body.deserialize::<(&str,)>() else {
                     return self.invalid(call, IBUS_UNIQUE).await;
-                }
+                };
+                // The name a client gives decides nothing but this watch over
+                // its own fields.
+                let watches_fields = client == ibus::SHELL_CLIENT;
                 if self.contexts.len() >= self.shared.limits.contexts_per_connection {
                     return self
                         .error(call, IBUS_UNIQUE, ERR_LIMITS, "Too many input contexts")
@@ -606,6 +635,10 @@ impl Session {
                         hints: 0,
                         client_commit: false,
                         preedit_shown: false,
+                        watches_fields,
+                        asked_surrounding: false,
+                        cursor: None,
+                        word_start: None,
                     },
                 );
                 self.reply(call, IBUS_UNIQUE, &(object,)).await
@@ -707,6 +740,11 @@ impl Session {
             }
             (None | Some(CONTEXT_IFACE), "FocusIn") => {
                 ime.focus_in(id);
+                if let Some(context) = self.contexts.get_mut(&number) {
+                    // Another field: its first report says where its cursor is.
+                    context.cursor = None;
+                    context.word_start = None;
+                }
                 self.reply(call, IBUS_UNIQUE, &()).await?;
                 self.register_properties().await
             }
@@ -738,9 +776,20 @@ impl Session {
                     Err(_) => self.invalid(call, IBUS_UNIQUE).await,
                 }
             }
-            // The engine never asks for the text around the cursor and keeps
-            // none of it (SEC-4): the message is dropped unread.
+            // Read only for GNOME Shell's fields, and only to see whether one
+            // took the preedit; none of the text is kept (SEC-4). Any other
+            // client's message is dropped unread.
             (None | Some(CONTEXT_IFACE), "SetSurroundingText") => {
+                let watched = self
+                    .contexts
+                    .get(&number)
+                    .is_some_and(|context| context.watches_fields);
+                if watched
+                    && let Ok((text, cursor, anchor)) =
+                        body.deserialize::<(Variant<'_>, u32, u32)>()
+                {
+                    self.field_report(number, &text, cursor, anchor).await?;
+                }
                 self.reply(call, IBUS_UNIQUE, &()).await
             }
             (None | Some(CONTEXT_IFACE), "SetEngine") => match body.deserialize::<(&str,)>() {
@@ -788,6 +837,7 @@ impl Session {
                         };
                         context.client_commit = client_commit;
                         self.apply_caps(number).await?;
+                        self.ask_surrounding(number).await?;
                     }
                     _ => return self.invalid(call, IBUS_UNIQUE).await,
                 }
@@ -807,6 +857,73 @@ impl Session {
         let caps = context.caps(self.is_shell(context));
         let actions = self.shared.ime.set_caps(context.id, caps);
         self.emit(number, &actions, Cause::Engine).await
+    }
+
+    /// Asks GNOME Shell, once per context, to pass on what its fields report
+    /// of their text: libibus forwards `SetSurroundingText` only after this.
+    async fn ask_surrounding(&mut self, number: u64) -> Step {
+        let Some(context) = self.contexts.get_mut(&number) else {
+            return Ok(());
+        };
+        if !context.watches_fields || !context.client_commit || context.asked_surrounding {
+            return Ok(());
+        }
+        context.asked_surrounding = true;
+        self.signal(
+            &context_path(number),
+            CONTEXT_IFACE,
+            "RequireSurroundingText",
+            &(),
+        )
+        .await
+    }
+
+    /// A field of GNOME Shell reported its text. Chrome reports no text while
+    /// a preedit is shown, unless it put that preedit into the field by
+    /// itself (a page rewrote the value during the composition): then the
+    /// cursor has moved past the start of the word, and the IME is told what
+    /// the field took (D-FB-1).
+    async fn field_report(
+        &mut self,
+        number: u64,
+        text: &Variant<'_>,
+        cursor: u32,
+        anchor: u32,
+    ) -> Step {
+        let Some(context) = self.contexts.get_mut(&number) else {
+            return Ok(());
+        };
+        if !context.watches_fields {
+            return Ok(());
+        }
+        let at = (cursor == anchor).then_some(cursor);
+        if !context.preedit_shown {
+            context.cursor = at;
+            return Ok(());
+        }
+        let (Some(start), Some(at)) = (context.word_start, at) else {
+            context.word_start = at;
+            return Ok(());
+        };
+        let longest = u32::try_from(MAX_WORD_KEYS).unwrap_or(u32::MAX);
+        let taken = (at > start && at - start <= longest)
+            .then(|| ibus::text_string(text).and_then(|text| char_span(text, start, at)))
+            .flatten();
+        let id = context.id;
+        let actions = taken.and_then(|taken| self.shared.ime.preedit_taken(id, taken));
+        let Some(actions) = actions else {
+            // Not the word's start: the field changed in some other way, and
+            // the word starts where its cursor now is.
+            if let Some(context) = self.contexts.get_mut(&number) {
+                context.word_start = Some(at);
+            }
+            return Ok(());
+        };
+        self.emit(number, &actions, Cause::Engine).await?;
+        if let Some(context) = self.contexts.get_mut(&number) {
+            context.cursor = Some(at);
+        }
+        Ok(())
     }
 
     /// Sends the client what the IME decided, in order.
@@ -837,6 +954,9 @@ impl Session {
                 Cause::FocusOut => with_mode,
                 Cause::Engine => false,
             };
+        let mut word_start = context.word_start;
+        // A client that commits its preedit itself moves its cursor.
+        let mut field_cursor = if skip_commit { None } else { context.cursor };
 
         // The IME ends a word with "hide the preedit, commit the text". Sent
         // in that order the client first sees its composition cancelled and
@@ -871,12 +991,16 @@ impl Session {
         while let Some(action) = plan.next() {
             result = match action {
                 Action::UpdatePreedit { text, cursor } => {
+                    if !shown {
+                        word_start = field_cursor;
+                    }
                     shown = true;
                     self.preedit(&path, ibus::preedit_text(text), *cursor, true, with_mode)
                         .await
                 }
                 Action::HidePreedit => {
                     shown = false;
+                    word_start = None;
                     let sent = self
                         .preedit(&path, ibus::text(""), 0, false, with_mode)
                         .await;
@@ -887,6 +1011,7 @@ impl Session {
                 }
                 Action::Commit(text) => match ibus::text(text) {
                     Ok(text) => {
+                        field_cursor = None;
                         self.signal(&path, CONTEXT_IFACE, "CommitText", &(text,))
                             .await
                     }
@@ -897,6 +1022,7 @@ impl Session {
                 // better than a desktop session that goes down.
                 Action::DeleteSurrounding { .. } if shell => Ok(()),
                 Action::DeleteSurrounding { offset, chars } => {
+                    field_cursor = None;
                     self.signal(
                         &path,
                         CONTEXT_IFACE,
@@ -912,6 +1038,8 @@ impl Session {
         }
         if let Some(context) = self.contexts.get_mut(&number) {
             context.preedit_shown = shown;
+            context.word_start = word_start;
+            context.cursor = field_cursor;
         }
         result
     }
@@ -953,6 +1081,16 @@ mod tests {
             connection,
             pid: Some(pid),
         }
+    }
+
+    #[test]
+    fn char_span_counts_characters() {
+        assert_eq!(char_span("được m", 5, 6), Some("m"));
+        assert_eq!(char_span("được m", 0, 4), Some("được"));
+        assert_eq!(char_span("abc", 3, 3), Some(""));
+        assert_eq!(char_span("abc", 1, 4), None);
+        assert_eq!(char_span("abc", 4, 5), None);
+        assert_eq!(char_span("abc", 2, 1), None);
     }
 
     #[test]

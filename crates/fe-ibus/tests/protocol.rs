@@ -828,3 +828,166 @@ fn the_ime_is_on_again_when_the_panel_releases_its_name() {
         assert!(space.before.contains(&Seen::Commit("đ".into())));
     });
 }
+
+/// GNOME Shell's input context, focused, with its surrounding-text request
+/// and the field's first report behind it.
+async fn shell_field(shell: &mut Client, text: &str, cursor: u32) -> String {
+    let path = shell.gnome_shell_context().await;
+    shell.unasked(QUIET).await;
+    assert_eq!(shell.surrounding(&path, text, cursor).await.before, []);
+    path
+}
+
+#[test]
+fn gnome_shell_is_asked_once_for_the_surrounding_text_of_its_fields() {
+    block_on(async {
+        let bus = Bus::start().await;
+        let mut shell = bus.greeted().await;
+        let answer = shell
+            .ibus("CreateInputContext", &("gnome-shell",))
+            .await
+            .ok();
+        let (path,): (zbus::OwnedObjectPath,) = answer.reply.body().deserialize().expect("(o)");
+        let path = path.as_str().to_owned();
+        let set = shell.set(&path, "ClientCommitPreedit", (true,)).await.ok();
+        assert_eq!(set.before, [Seen::Other("RequireSurroundingText".into())]);
+        shell.set(&path, "ClientCommitPreedit", (true,)).await.ok();
+        shell.context(&path, "FocusIn", &()).await.ok();
+        shell.context(&path, "FocusOut", &()).await.ok();
+        shell.context(&path, "FocusIn", &()).await.ok();
+        assert!(
+            !shell
+                .unasked(QUIET)
+                .await
+                .contains(&Seen::Other("RequireSurroundingText".into())),
+            "asked once"
+        );
+
+        // Other clients (toolkit modules) are not asked.
+        let mut app = bus.greeted().await;
+        let path = app.create_context().await;
+        let set = app.set(&path, "ClientCommitPreedit", (true,)).await.ok();
+        assert_eq!(set.before, []);
+        app.context(&path, "FocusIn", &()).await.ok();
+        assert!(
+            !app.unasked(QUIET)
+                .await
+                .contains(&Seen::Other("RequireSurroundingText".into()))
+        );
+    });
+}
+
+/// FB-1: Chrome puts the preedit into the field's text by itself when the
+/// page rewrites the value on each input event, and only its surrounding
+/// text tells. Each letter must reach the field once.
+#[test]
+fn a_field_that_takes_the_preedit_into_its_text_gets_each_letter_once() {
+    block_on(async {
+        let bus = Bus::start().await;
+        let mut shell = bus.greeted().await;
+        let path = shell_field(&mut shell, "", 0).await;
+
+        assert_eq!(shell.type_letters(&path, "m").await, [preedit("m")]);
+        // The field took "m": the preedit goes without a second copy.
+        let taken = shell.surrounding(&path, "m", 1).await;
+        assert_eq!(taken.before, [hidden(Some(0))]);
+
+        // The rest of the word is held and comes once, at its end.
+        for letter in "edia".chars() {
+            let answer = shell.tap(&path, letter as u32).await;
+            assert!(answer.handled());
+            assert_eq!(answer.before, [], "{letter}");
+        }
+        let space = shell.key(&path, KEY_SPACE, 0).await;
+        assert!(!space.handled());
+        assert_eq!(space.before, [Seen::Commit("edia".into())]);
+
+        // Later words of the field: Telex as usual, committed at their end.
+        assert_eq!(shell.surrounding(&path, "media ", 6).await.before, []);
+        assert_eq!(shell.type_letters(&path, "vieejt").await, []);
+        let space = shell.key(&path, KEY_SPACE, 0).await;
+        assert_eq!(space.before, [Seen::Commit("việt".into())]);
+        assert_eq!(shell.type_letters(&path, "dduowcj").await, []);
+        let space = shell.key(&path, KEY_SPACE, 0).await;
+        assert_eq!(space.before, [Seen::Commit("được".into())]);
+
+        // Another field gets the preedit again.
+        shell.context(&path, "FocusOut", &()).await.ok();
+        shell.context(&path, "FocusIn", &()).await.ok();
+        assert_eq!(shell.surrounding(&path, "", 0).await.before, []);
+        assert_eq!(shell.type_letters(&path, "dd").await, [preedit("đ")]);
+    });
+}
+
+#[test]
+fn telex_goes_on_over_letters_the_field_took() {
+    block_on(async {
+        let bus = Bus::start().await;
+        let mut shell = bus.greeted().await;
+        // Cursor positions count characters, Vietnamese ones included.
+        let path = shell_field(&mut shell, "được ", 5).await;
+        assert_eq!(shell.type_letters(&path, "v").await, [preedit("v")]);
+        let taken = shell.surrounding(&path, "được v", 6).await;
+        assert_eq!(taken.before, [hidden(Some(0))]);
+        assert_eq!(shell.type_letters(&path, "ieejt").await, []);
+        let space = shell.key(&path, KEY_SPACE, 0).await;
+        assert_eq!(space.before, [Seen::Commit("iệt".into())]);
+    });
+}
+
+#[test]
+fn backspace_in_a_field_that_took_the_preedit_deletes_as_without_an_ime() {
+    block_on(async {
+        let bus = Bus::start().await;
+        let mut shell = bus.greeted().await;
+        let path = shell_field(&mut shell, "", 0).await;
+        shell.type_letters(&path, "m").await;
+        shell.surrounding(&path, "m", 1).await;
+        shell.type_letters(&path, "e").await;
+        // The held "e" goes, then the field deletes the "m" it holds.
+        let held = shell.tap(&path, 0xff08).await;
+        assert!(held.handled());
+        assert_eq!(held.before, []);
+        let own = shell.tap(&path, 0xff08).await;
+        assert!(!own.handled());
+        assert_eq!(own.before, []);
+        // Nothing is left of the word; the field still holds its words.
+        assert_eq!(shell.type_letters(&path, "a").await, []);
+        let space = shell.key(&path, KEY_SPACE, 0).await;
+        assert_eq!(space.before, [Seen::Commit("a".into())]);
+    });
+}
+
+#[test]
+fn a_field_that_keeps_its_preedit_is_not_changed_by_its_surrounding_text() {
+    block_on(async {
+        let bus = Bus::start().await;
+        let mut shell = bus.greeted().await;
+        let path = shell_field(&mut shell, "abc", 3).await;
+        assert_eq!(shell.type_letters(&path, "vi").await, [preedit("vi")]);
+        // Reports that do not show the word's start before the cursor.
+        for (text, cursor) in [("abc", 3), ("abcd", 4), ("xyz", 3), ("abc", 2)] {
+            let answer = shell.surrounding(&path, text, cursor).await;
+            assert_eq!(answer.before, [], "{text} {cursor}");
+        }
+        assert_eq!(shell.type_letters(&path, "eetj").await, [preedit("việt")]);
+        let space = shell.key(&path, KEY_SPACE, 0).await;
+        assert_eq!(space.before, [Seen::Commit("việt".into()), hidden(Some(0))]);
+
+        // The report of that commit comes late, after the next word began:
+        // where the word started is not known, nothing is taken.
+        assert_eq!(shell.type_letters(&path, "m").await, [preedit("m")]);
+        let late = shell.surrounding(&path, "abcdviệt m", 10).await;
+        assert_eq!(late.before, []);
+        assert_eq!(shell.type_letters(&path, "e").await, [preedit("me")]);
+
+        // A client that is not GNOME Shell keeps its preedit whatever it reports.
+        let mut app = bus.greeted().await;
+        let other = app.shell_context().await;
+        app.unasked(QUIET).await;
+        app.surrounding(&other, "", 0).await;
+        app.type_letters(&other, "m").await;
+        assert_eq!(app.surrounding(&other, "m", 1).await.before, []);
+        assert_eq!(app.type_letters(&other, "e").await, [preedit("me")]);
+    });
+}

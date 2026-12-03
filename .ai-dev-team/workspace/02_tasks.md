@@ -2,7 +2,7 @@
 
 | ID | Task | Owner | Depends on | Tags | Rules | Files | Verify with | Status | Rounds |
 |----|------|-------|-----------|------|-------|-------|-------------|--------|--------|
-| FB-1 | Typing `media` in the Argo CD search box gives `mmemedmedimediamedia`: reproduce (local page), find root cause, fix, regression test | be | - | - | AC-1..AC-4 | crates/** (as the root cause requires), tests for it | cargo test --workspace --locked, guard | in progress | 0 |
+| FB-1 | Typing `media` in the Argo CD search box gives `mmemedmedimediamedia`: reproduce (local page), find root cause, fix, regression test | be | - | - | AC-1..AC-4 | crates/** (as the root cause requires), tests for it | cargo test --workspace --locked, guard | review | 0 |
 | FB-2 | Install with apt: release publishes vr-telex.gpg + vr-telex.sources; postinst/postrm handle hand-placed files; README "Install with apt"; apt test | be | - | security | AC-5..AC-9, D-APT-3 | packaging/deb/**, .github/workflows/release.yml, tests/apt/**, tests/deb/run.sh, README.md | tests/apt/run.sh, tests/deb/run.sh, guard | done | 1 |
 
 ## Notes
@@ -25,3 +25,4 @@
 - 11:36 FB-2 round 1 DONE: shellcheck CI lines rc 0, apt 98 ok (red→green for 2 new asserts), guard-foreign: fmt diff only in crates/fe-ibus/tests (FB-1, running) — rerun at release. Committed; re-check to reviewer (diff) + qc (shellcheck + tests/apt).
 - 11:37 FB-2 qc re-check: QC_PASS (CI shellcheck rc 0, apt 98 ok, both messages asserted). Waiting on review re-check.
 - 11:37 FB-2 verdict gate: opus re-check REVIEW_PASS + qc QC_PASS, rule tables ✓. FB-2 done. Release waits for FB-1.
+- 11:48 FB-1 DONE gate: guard-line ok, rule table ok (notes-table), workspace 266 passed, e2e Chrome before FAIL / after PASS. Dev context 319k (sizing signal). Risk for review: held word committed on Reset/FocusOut may land in the next field. Committed; reviewer opus (SEC-4 surrounding text, engine) + qc sonnet.

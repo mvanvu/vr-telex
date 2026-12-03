@@ -141,6 +141,12 @@ struct Context {
     /// Language of the last word ended in this context, which decides an
     /// overlap word (AC-3). Only the language is kept, never the text.
     last: Lang,
+    /// The focused field took a shown preedit into its text by itself (D-FB-1):
+    /// until the focus changes, words are held and committed at their end.
+    takes_preedit: bool,
+    /// The start of the word in progress that the field took, as it took it.
+    /// Part of the word, wiped with it (SEC-4).
+    taken: String,
 }
 
 impl Context {
@@ -152,7 +158,29 @@ impl Context {
             pending: Vec::new(),
             overflowed: false,
             last: Lang::Unknown,
+            takes_preedit: false,
+            taken: String::new(),
         }
+    }
+
+    fn edit(&self) -> Edit {
+        self.edit_with(self.caps)
+    }
+
+    /// The edit mode `caps` give in this field: a field that takes the
+    /// preedit as text never gets one again.
+    fn edit_with(&self, caps: Caps) -> Edit {
+        match Edit::of(caps) {
+            Edit::Preedit if self.takes_preedit => Edit::Hold,
+            edit => edit,
+        }
+    }
+
+    /// Forgets the word: the client already holds all of it.
+    fn forget_word(&mut self) {
+        self.composer.clear();
+        self.taken.zeroize();
+        self.taken.clear();
     }
 
     /// Ends the word at a key, with the cursor still right after it: the
@@ -176,15 +204,24 @@ impl Context {
         }
         let shown = self.composer.text();
         let finished = self.composer.finish(self.last);
-        match Edit::of(self.caps) {
+        match self.edit() {
             Edit::Preedit => {
                 out.push(Action::HidePreedit);
                 if !finished.text.is_empty() {
                     out.push(Action::Commit(finished.text.to_owned()));
                 }
             }
-            Edit::Hold if !finished.text.is_empty() => {
-                out.push(Action::Commit(finished.text.to_owned()));
+            // What the field took stays; when the finished word no longer
+            // starts with it, it cannot be taken back and the whole word
+            // follows it, so no letter is lost.
+            Edit::Hold => {
+                let rest = finished
+                    .text
+                    .strip_prefix(self.taken.as_str())
+                    .unwrap_or(finished.text);
+                if !rest.is_empty() {
+                    out.push(Action::Commit(rest.to_owned()));
+                }
             }
             // The client already holds the shown text: it is replaced only
             // when the finished word differs and the cursor is known.
@@ -200,10 +237,10 @@ impl Context {
                     out.push(Action::Commit(finished.text.to_owned()));
                 }
             }
-            Edit::Hold | Edit::Surrounding | Edit::Off => {}
+            Edit::Surrounding | Edit::Off => {}
         }
         self.last = finished.lang;
-        self.composer.clear();
+        self.forget_word();
     }
 
     /// As [`Context::flush_away`], then the next word starts with no
@@ -215,7 +252,7 @@ impl Context {
 
     /// Changes the word with `change` and tells the client what to show.
     fn compose(&mut self, change: impl FnOnce(&mut Composer), out: &mut Vec<Action>) {
-        match Edit::of(self.caps) {
+        match self.edit() {
             Edit::Preedit => {
                 change(&mut self.composer);
                 let text = self.composer.text();
@@ -255,7 +292,7 @@ impl Context {
             Edit::Off => {}
         }
         if self.composer.text().is_empty() {
-            self.composer.clear();
+            self.forget_word();
         }
     }
 }
@@ -319,7 +356,7 @@ impl Ime {
         let Some(ctx) = self.contexts.get_mut(&id) else {
             return;
         };
-        if Edit::of(ctx.caps) != Edit::of(caps) {
+        if ctx.edit() != ctx.edit_with(caps) {
             let mut out = std::mem::take(&mut ctx.pending);
             // No key drives this, so the cursor may be elsewhere: a
             // surrounding-text client keeps the shown word (D13, D17). `last`
@@ -344,6 +381,9 @@ impl Ime {
             ctx.tap.reset();
             // A new focus starts a new run of words.
             ctx.last = Lang::Unknown;
+            if ctx.composer.is_empty() {
+                ctx.takes_preedit = false;
+            }
         }
     }
 
@@ -355,6 +395,7 @@ impl Ime {
         ctx.tap.reset();
         let mut out = std::mem::take(&mut ctx.pending);
         ctx.flush_away_and_forget(&mut out);
+        ctx.takes_preedit = false;
         out
     }
 
@@ -454,6 +495,13 @@ impl Ime {
                     actions,
                 }
             }
+            KeyClass::BackSpace if !ctx.taken.is_empty() && ctx.composer.text() == ctx.taken => {
+                // The field shows the whole word as its own text: the key
+                // deletes there, as in a field without an input method.
+                ctx.forget_word();
+                ctx.last = Lang::Unknown;
+                pass(actions)
+            }
             KeyClass::BackSpace if !ctx.composer.is_empty() => {
                 ctx.compose(
                     |word| {
@@ -478,6 +526,33 @@ impl Ime {
                 pass(actions)
             }
         }
+    }
+
+    /// The client put `taken`, the start of the shown preedit, into the
+    /// field's text by itself and told no one: a page that rewrites its value
+    /// on every input event does that in Chrome (D-FB-1). The preedit is
+    /// taken away without a commit, so the client keeps one copy, and until
+    /// the focus changes words in this field are held and committed at their
+    /// end: a preedit would be taken again, and text in the field cannot be
+    /// rewritten through every client (D35).
+    ///
+    /// `None` when `taken` is not how the word in progress starts: the
+    /// change came from something else and nothing is done.
+    pub fn preedit_taken(&mut self, id: CtxId, taken: &str) -> Option<Vec<Action>> {
+        let ctx = self.contexts.get_mut(&id)?;
+        if taken.is_empty()
+            || ctx.edit() != Edit::Preedit
+            || !ctx.composer.text().starts_with(taken)
+        {
+            return None;
+        }
+        let mut out = std::mem::take(&mut ctx.pending);
+        out.push(Action::HidePreedit);
+        ctx.takes_preedit = true;
+        ctx.taken.zeroize();
+        ctx.taken.clear();
+        ctx.taken.push_str(taken);
+        Some(out)
     }
 
     /// Characters of the word in progress of a context (a length: safe to log).
@@ -538,7 +613,7 @@ impl Ime {
         let broken = self.in_call.take();
         for (id, ctx) in &mut self.contexts {
             if broken == Some(*id) {
-                ctx.composer.clear();
+                ctx.forget_word();
                 ctx.pending.clear();
                 ctx.overflowed = false;
                 ctx.last = Lang::Unknown;

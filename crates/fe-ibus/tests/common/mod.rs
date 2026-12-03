@@ -258,6 +258,25 @@ pub fn seen(message: &Message) -> Seen {
     }
 }
 
+/// An `IBusText` `(sa{sv}sv)` as libibus serializes it.
+pub fn ibus_text(text: &str) -> Variant<'static> {
+    let none = || std::collections::HashMap::<String, Variant<'static>>::new();
+    let attrs = zbus::Structure::builder()
+        .add_field("IBusAttrList")
+        .add_field(none())
+        .add_field(Vec::<Variant<'static>>::new())
+        .build()
+        .expect("IBusAttrList");
+    let text = zbus::Structure::builder()
+        .add_field("IBusText")
+        .add_field(none())
+        .add_field(text.to_owned())
+        .append_field(Variant::Variant(Box::new(Variant::Structure(attrs))))
+        .build()
+        .expect("IBusText");
+    Variant::Structure(text)
+}
+
 /// A shown preedit in the "commit" focus mode, as GNOME Shell gets it.
 pub fn preedit(text: &str) -> Seen {
     Seen::Preedit {
@@ -449,6 +468,33 @@ impl Client {
         self.set(&path, "ContentType", (0u32, 0u32)).await.ok();
         self.context(&path, "FocusIn", &()).await.ok();
         path
+    }
+
+    /// As [`Client::shell_context`], under the client name GNOME Shell gives
+    /// its input context (inputMethod.js).
+    pub async fn gnome_shell_context(&mut self) -> String {
+        let answer = self
+            .ibus("CreateInputContext", &("gnome-shell",))
+            .await
+            .ok();
+        let (path,): (zbus::OwnedObjectPath,) = answer.reply.body().deserialize().expect("(o)");
+        let path = path.as_str().to_owned();
+        self.set(&path, "ClientCommitPreedit", (true,)).await.ok();
+        self.context(&path, "SetCapabilities", &(41u32,)).await.ok();
+        self.set(&path, "ContentType", (0u32, 0u32)).await.ok();
+        self.context(&path, "FocusIn", &()).await.ok();
+        path
+    }
+
+    /// `SetSurroundingText` with the cursor (no selection) at `cursor` characters.
+    pub async fn surrounding(&mut self, path: &str, text: &str, cursor: u32) -> Answer {
+        self.context(
+            path,
+            "SetSurroundingText",
+            &(ibus_text(text), cursor, cursor),
+        )
+        .await
+        .ok()
     }
 
     pub async fn key(&mut self, path: &str, keysym: u32, state: u32) -> Answer {

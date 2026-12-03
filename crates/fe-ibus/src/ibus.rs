@@ -24,6 +24,8 @@ pub(crate) const PEER_IFACE: &str = "org.freedesktop.DBus.Peer";
 pub(crate) const CONTEXT_PATH_PREFIX: &str = "/org/freedesktop/IBus/InputContext_";
 
 pub(crate) const ENGINE_NAME: &str = "vr-telex";
+/// The client name GNOME Shell gives its input context (inputMethod.js).
+pub(crate) const SHELL_CLIENT: &str = "gnome-shell";
 
 /// `IBusCapabilite` bits of `SetCapabilities`.
 pub(crate) const CAP_PREEDIT_TEXT: u32 = 1 << 0;
@@ -83,6 +85,21 @@ pub(crate) fn flag(value: &Variant<'_>) -> Option<bool> {
     match value {
         Variant::Structure(single) => match single.fields() {
             [Variant::Bool(flag)] => Some(*flag),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The string of an `IBusText` `(sa{sv}sv)`, matched by hand like
+/// [`content_type`] (SEC-15).
+pub(crate) fn text_string<'a>(value: &'a Variant<'a>) -> Option<&'a str> {
+    match value {
+        Variant::Variant(inner) => text_string(inner),
+        Variant::Structure(text) => match text.fields() {
+            [Variant::Str(kind), _, Variant::Str(string), _] if kind.as_str() == "IBusText" => {
+                Some(string.as_str())
+            }
             _ => None,
         },
         _ => None,
@@ -256,6 +273,26 @@ mod tests {
             Variant::Str(text) => text.as_str().to_owned(),
             _ => panic!("not a string"),
         }
+    }
+
+    #[test]
+    fn the_string_of_a_text_is_read_back_and_other_shapes_are_refused() {
+        let built = text("được").unwrap();
+        assert_eq!(text_string(&built), Some("được"));
+        assert_eq!(text_string(&boxed(text("m").unwrap())), Some("m"));
+        let wrong_kind = object(
+            Structure::builder()
+                .add_field("IBusAttrList")
+                .add_field(attachments())
+                .add_field("m")
+                .add_field(0u32)
+                .build(),
+        )
+        .unwrap();
+        assert_eq!(text_string(&wrong_kind), None);
+        assert_eq!(text_string(&Variant::from("m")), None);
+        let short = object(Structure::builder().add_field("IBusText").build()).unwrap();
+        assert_eq!(text_string(&short), None);
     }
 
     #[test]

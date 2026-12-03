@@ -32,7 +32,7 @@ Through the team's wrapper: `$TEAM_BIN/run-heavy.sh bash tests/e2e/run.sh --smok
 
 Options: `--ime stub|daemon|none`, `--apps "term chrome omnibox code code-term"`, `--runs N`,
 `--words N`, `--seed N`, `--delay S` (default 0.015 s per key), `--scenarios "password toggle focus
-focus-kept install"` (also `indicator`), `--skip-install`, `--route ibus|fcitx` (Ubuntu default env, or `GTK_IM_MODULE=fcitx` so
+focus-kept suggest controlled install"` (also `indicator`), `--skip-install`, `--route ibus|fcitx` (Ubuntu default env, or `GTK_IM_MODULE=fcitx` so
 gnome-terminal takes the fcitx D-Bus route), `--out DIR` (default `target/e2e`), `--omnibox-chunk N`
 (corpus lines per address-bar tab, default 40), `--allow-incomplete`.
 
@@ -44,6 +44,13 @@ a keyboard never takes that path, so a case that leaves a word in progress must 
 inside the same injection: `--keys` takes `EVAL:<shell JS>` for a window switch, besides `click:X,Y`
 and `down:`/`up:` for Ctrl+Space. `focus-kept` (daemon only) checks AC-3 that way: a Chrome window
 switch, and in gnome-terminal a window switch, a click on another window and Ctrl+Space to the US layout.
+
+Controlled input (`controlled`, FB-1): the test page has an input that writes its old value back and
+then the new one on every `input` event, as a React-controlled search box does. Chrome then keeps the
+preedit in the value as plain text and tells no one but its surrounding text; the engine sees that,
+drops the preedit without a second copy and holds the words of that field until they end (D-FB-1).
+The case types `media dduowcj vieejt medix`, BackSpace, `a`, Space in one injection; the field must
+read `media được việt media `.
 
 Address-bar suggestions (`suggest`): pages of a local site are seeded into Chrome's history, then each
 case (`word:key`, or `word:key+key` for keys typed one after the other) runs in EN mode — the engine

@@ -9,8 +9,8 @@
 #   --words N            corpus size (default 5000)
 #   --seed N             corpus seed (default 20261124)
 #   --delay S            seconds between keys (default 0.015)
-#   --scenarios "LIST"   from: password toggle focus focus-kept suggest indicator install
-#                        (default: password toggle focus focus-kept suggest install)
+#   --scenarios "LIST"   from: password toggle focus focus-kept suggest controlled indicator install
+#                        (default: password toggle focus focus-kept suggest controlled install)
 #   --skip-install       skip the install/uninstall scenario (also skipped while install.sh is absent)
 #   --route ibus|fcitx   IM environment of the apps: Ubuntu default (ibus) or GTK_IM_MODULE=fcitx
 #   --out DIR            where run directories go (default target/e2e)
@@ -24,7 +24,7 @@ REPO="$(cd "$HERE/../.." && pwd)"
 . "$HERE/lib.sh"
 
 IME=daemon APPS="term chrome omnibox code code-term" RUNS=3 WORDS=5000 SEED=20261124 DELAY=0.015
-SCENARIOS="password toggle focus focus-kept suggest install" SKIP_INSTALL=0 ROUTE=ibus OUT="$REPO/target/e2e"
+SCENARIOS="password toggle focus focus-kept suggest controlled install" SKIP_INSTALL=0 ROUTE=ibus OUT="$REPO/target/e2e"
 ALLOW_INCOMPLETE=0 OMNI_CHUNK=40
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -201,9 +201,13 @@ start_chrome() {
   cat > "$OUTD/page.html" <<'EOF'
 <!doctype html><meta charset=utf-8><title>vr-telex e2e</title>
 <style>textarea{width:95%;height:180px}#o{width:95%;height:160px;background:#eee}</style>
-<textarea id=t></textarea><br><input id=p type=password autocomplete=off><br><div id=o tabindex=0>click target</div>
+<textarea id=t></textarea><br><input id=p type=password autocomplete=off><br><input id=c autocomplete=off><br><div id=o tabindex=0>click target</div>
 <script>
 const t = document.getElementById('t'), p = document.getElementById('p'), o = document.getElementById('o');
+// A controlled input as React keeps one (FB-1): every input event writes the old value back, then the new
+// one, so a composition in progress ends up in the value as plain text.
+const c = document.getElementById('c'); let cState = '';
+c.addEventListener('input', () => { const now = c.value; c.value = cState; cState = now; c.value = now; });
 window.keylog = [];
 addEventListener('keydown', e => {
   if (e.ctrlKey && e.shiftKey && e.key.length === 1) { keylog.push(e.key.toUpperCase()); e.preventDefault(); }
@@ -548,6 +552,17 @@ for sc in $SCENARIOS; do
       [ "$gotc" = "$w1" ] && result AC-3:chrome-kept PASS "$d1" || result AC-3:chrome-kept FAIL "$d1"
       if [ "$got" = "$exp" ] && [ -z "$other" ] && [ "$st" = "vr-telex|VI" ]; then result AC-3:term PASS "$d2"
       else result AC-3:term FAIL "$d2"; fi;;
+    controlled)  # FB-1: a field whose page rewrites the value on each input event takes the preedit as
+                 # text; each letter must reach it once, Telex and BackSpace as in any field
+      [ "$IME" = none ] && { result FB-1 SKIP "no engine"; continue; }
+      start_chrome || { result FB-1 FAIL "chrome did not start"; continue; }
+      page_front; ensure_vi; page_eval "c.value=''; cState=''; c.focus(); 1" >/dev/null
+      $E2E inject --text "media dduowcj vieejt medix" --delay "$DELAY" --keys BackSpace a space SLEEP:0.5 >/dev/null
+      pause 0.5
+      got=$(page_eval "c.value")
+      exp="media $(golden_of dduowcj) $(golden_of vieejt) media "
+      [ "$got" = "$exp" ] && result FB-1 PASS "controlled input holds the ${#exp} characters typed, each once" \
+                          || result FB-1 FAIL "controlled input got [$got], expected [$exp]";;
     install)  # AC-5 / AC-6: install-then-type and uninstall inside the sandbox
       if [ "$SKIP_INSTALL" = 1 ]; then result AC-5/AC-6 SKIP "--skip-install"; continue; fi
       if [ ! -x "$REPO/install.sh" ] || [ ! -x "$REPO/uninstall.sh" ]; then

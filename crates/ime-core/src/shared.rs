@@ -83,6 +83,11 @@ impl SharedIme {
         self.call(id, |ime| ime.process_key(id, ev))
     }
 
+    /// See [`Ime::preedit_taken`].
+    pub fn preedit_taken(&self, id: CtxId, taken: &str) -> Option<Vec<Action>> {
+        self.call(id, |ime| ime.preedit_taken(id, taken))
+    }
+
     /// Characters of the word in progress: a length, safe to log.
     pub fn buffered_len(&self, id: CtxId) -> usize {
         self.lock().buffered_len(id)
