@@ -8,8 +8,10 @@ case "$1" in
 remove)
   echo "vr-telex: users who ran 'vr-telex-setup' should run 'vr-telex-setup --remove'" >&2
   echo "vr-telex: as themselves before the package is removed; it restores their" >&2
-  echo "vr-telex: input sources and fcitx5. To do it later, reinstall vr-telex," >&2
-  echo "vr-telex: run 'vr-telex-setup --remove', then remove the package again." >&2
+  echo "vr-telex: input sources, GNOME's input-source switch shortcuts and fcitx5." >&2
+  echo "vr-telex: To do it later, reinstall vr-telex, run 'vr-telex-setup --remove'," >&2
+  echo "vr-telex: then remove the package again. Until then the switch shortcuts stay" >&2
+  echo "vr-telex: off; set them in Settings > Keyboard > Keyboard Shortcuts > Typing." >&2
   ;;
 esac
 

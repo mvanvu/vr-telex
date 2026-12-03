@@ -1513,7 +1513,8 @@ install_main() {
   fi
   # The shell's current source cannot be read back from here (no Eval), so
   # this says what to look for instead of claiming it is selected (BASE-48).
-  say "installed; the top bar shows vi or en while Vietnamese (Telex) is the current source"
+  say "installed; when Vietnamese (Telex) is the current source the top bar shows vi or en;"
+  say "if it is not, pick it from the input-source menu in the top bar"
   say "Ctrl+Shift is the only switch between Vietnamese and English"
   print_recovery
 }

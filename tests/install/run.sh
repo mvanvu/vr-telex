@@ -1355,6 +1355,8 @@ t_legacy_source_order() {
   check "mru-sources: English still current, vr-telex at its old place" \
     [ "$(gs mru-sources)" = "[('xkb', 'us'), ('ibus', 'vr-telex'), ('xkb', 'fr')]" ]
   check "does not claim to have put vr-telex first" sh -c '! printf "%s" "$1" | grep -q "first"' _ "$out"
+  check "says to pick Vietnamese (Telex) from the input-source menu in the top bar" \
+    grep -q "if it is not, pick it from the input-source menu in the top bar" <<<"$out"
   legacy_files_gone
   no_migration_leftovers
   check "vr-telex unit active" systemctl --user is-active --quiet vr-telex.service
@@ -1919,6 +1921,8 @@ t_switch_keys_off() {
   check "installed.gs still records the input sources" grep -qxF "sources	[('xkb', 'us'), ('ibus', 'vr-telex')]" "$b/installed.gs"
   check "says the GNOME shortcuts are off" grep -q "turned off GNOME's input-source switch shortcuts" <<<"$out"
   check "says Ctrl+Shift is the only switch" grep -q 'Ctrl+Shift is the only switch' <<<"$out"
+  check "says to pick Vietnamese (Telex) from the input-source menu in the top bar (no switch shortcut)" \
+    grep -q "if it is not, pick it from the input-source menu in the top bar" <<<"$out"
   check "offers no switch shortcut (AC-12)" sh -c '! printf "%s\n" "$1" | grep -Eq "switches sources|<Control>space|Super"' _ "$out"
   man1=$(cat "$b/manifest")
 

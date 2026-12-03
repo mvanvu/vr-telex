@@ -310,6 +310,12 @@ for action in "postinst configure" "postinst configure $DEB_VERSION" \
   "prerm remove" | "postrm purge")
     check "$action tells users to run vr-telex-setup --remove" \
       grep -q "vr-telex-setup --remove" "$TMP/script.out"
+    # FB-3: setup turned GNOME's switch shortcuts off; only --remove (with
+    # the package still there) or the user brings them back.
+    check "$action says GNOME's input-source switch shortcuts stay off without it" \
+      grep -q "GNOME's input-source switch shortcuts" "$TMP/script.out"
+    check "$action says where to turn them back on" \
+      grep -qF "Settings > Keyboard > Keyboard Shortcuts > Typing" "$TMP/script.out"
     ;;
   "postinst configure")
     check "$action points users to vr-telex-setup" grep -q "vr-telex-setup" "$TMP/script.out"

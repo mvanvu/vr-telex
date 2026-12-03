@@ -27,6 +27,8 @@ purge)
   echo "vr-telex: enable link in ~/.config/systemd/user. To restore that user's setup," >&2
   echo "vr-telex: reinstall vr-telex, run 'vr-telex-setup --remove' as that user, then" >&2
   echo "vr-telex: purge again. The saved setup is in ~/.local/share/vr-telex." >&2
+  echo "vr-telex: GNOME's input-source switch shortcuts also stay off for that user; they" >&2
+  echo "vr-telex: can set them in Settings > Keyboard > Keyboard Shortcuts > Typing." >&2
   ;;
 esac
 

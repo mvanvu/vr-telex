@@ -497,14 +497,19 @@ check "a .deb changed after signing is refused at download (hash mismatch)" deb_
 # The script runs as `wget -qO- â€¦/vr-telex-apt.sh | sh` runs it (sh reading it
 # on stdin), under env -i, with stubs first on PATH: wget fetches from the
 # local server instead of github.com, sudo runs only `install -m 0644 <file>
-# <the two system paths>` (into a clean throwaway root) and `apt update` /
-# `apt install -y vr-telex` (apt-get in that root), vr-telex-setup records
-# that it ran. Every call is logged. The release publishes the keyring and
-# the source the package carries (release.yml: packaging/deb/vr-telex.gpg,
+# <the two system paths>`, `test -s` / `cmp -s --` on the source path (all
+# in a clean throwaway root) and `apt update` / `apt install -y vr-telex`
+# (apt-get in that root), vr-telex-setup records that it ran. Every call is
+# logged. The release publishes the keyring and the source the package
+# carries (release.yml: packaging/deb/vr-telex.gpg,
 # packaging/deb/vr-telex.sources, the files tests/deb finds in the real
-# package); here the package is a stand-in with the real maintainer scripts
-# and the test's keyring and source in the packaged paths, and the release
-# serves the same two files.
+# package) and lists them in SHA256SUMS, signed in SHA256SUMS.asc; here the
+# package is a stand-in with the real maintainer scripts and the test's
+# keyring and source in the packaged paths, and the release serves the same
+# two files with a SHA256SUMS signed by the throwaway key. The script pins
+# the real key's fingerprint in its one KEY_FPR line; the copy that runs
+# here has the throwaway key's fingerprint in that line and nothing else
+# changed, and the unchanged script is shown to refuse the throwaway key.
 APT_SH="$REPO/packaging/get/vr-telex-apt.sh"
 APT_SH_URL="$GITHUB_BASE${DOWNLOAD_PATH}vr-telex-apt.sh"
 readme_section() { # the "### Install with apt" section of README.md
@@ -515,6 +520,13 @@ line_in_section() { grep -qxF -- "wget -qO- $APT_SH_URL | sh" <<<"$(readme_secti
 check "  ... with the one line: wget -qO- $APT_SH_URL | sh" line_in_section
 check "  ... naming the release key's fingerprint" grep -qF 2C30E91F97E5A566BEFF373736C30B9165329B85 <<<"$(readme_section)"
 check "vr-telex-apt.sh parses with sh -n" sh -n "$APT_SH"
+REAL_FPR=2C30E91F97E5A566BEFF373736C30B9165329B85
+check "vr-telex-apt.sh pins the release key's fingerprint in one KEY_FPR line" \
+  test "$(grep -c "^KEY_FPR=$REAL_FPR\$" "$APT_SH")" = 1
+TEST_APT_SH="$TMP/vr-telex-apt.test.sh"
+sed "s/^KEY_FPR=$REAL_FPR\$/KEY_FPR=$FPR/" "$APT_SH" >"$TEST_APT_SH"
+only_pin_differs() { [ "$(diff "$APT_SH" "$TEST_APT_SH" | grep -c '^[<>]')" = 2 ]; }
+check "  ... the copy under test differs in that line only (the throwaway key's fingerprint)" only_pin_differs
 
 CLEAN="$TMP/clean"
 APTROOT=$CLEAN
@@ -543,6 +555,19 @@ check "build script writes the repository for the apt-install release" \
 cp "$KEYRING" "$WWW/rel-apt/vr-telex.gpg"
 cp "$TEST_SOURCES" "$WWW/rel-apt/vr-telex.sources"
 cp "$APT_SH" "$WWW/rel-apt/vr-telex-apt.sh"
+# sign_sums <release dir> [<gnupghome> <fpr> <passphrase>]: SHA256SUMS of its
+# files as release.yml writes it, and SHA256SUMS.asc (default: the throwaway
+# release key; with arguments, another key)
+sign_sums() {
+  (cd "$WWW/$1" && sha256sum -- "$FULL_NAME" vr-telex-apt.sh vr-telex.gpg vr-telex.sources >SHA256SUMS) &&
+    sign_only "$@"
+}
+sign_only() { # sign_only <release dir> [<gnupghome> <fpr> <passphrase>]: SHA256SUMS.asc for its SHA256SUMS as it is
+  rm -f "$WWW/$1/SHA256SUMS.asc"
+  GNUPGHOME=${2:-$KEYS} gpg --batch --pinentry-mode loopback --passphrase "${4-$PASSPHRASE}" \
+    --local-user "${3:-$FPR}!" --armor --detach-sign --output "$WWW/$1/SHA256SUMS.asc" "$WWW/$1/SHA256SUMS" 2>/dev/null
+}
+check "the apt-install release has a signed SHA256SUMS" sign_sums rel-apt
 publish rel-apt
 release_copy() { # release_copy <name>: a copy of rel-apt, published
   rm -rf "${WWW:?}/$1"
@@ -568,6 +593,16 @@ install)
   case $5 in /usr/share/keyrings/vr-telex.gpg | /etc/apt/sources.list.d/vr-telex.sources) ;; *) refuse "$@" ;; esac
   say "sudo install -m $3 ${4##*/} $5"
   exec /usr/bin/install -m "$3" "$4" "$STUB_ROOT$5"
+  ;;
+test)
+  [ "$#" = 3 ] && [ "$2" = -s ] && [ "$3" = /etc/apt/sources.list.d/vr-telex.sources ] || refuse "$@"
+  say "sudo $*"
+  exec /usr/bin/test -s "$STUB_ROOT$3"
+  ;;
+cmp)
+  [ "$#" = 5 ] && [ "$2" = -s ] && [ "$3" = -- ] && [ "$4" = /etc/apt/sources.list.d/vr-telex.sources ] || refuse "$@"
+  say "sudo cmp -s -- $4 ${5##*/}"
+  exec /usr/bin/cmp -s -- "$STUB_ROOT$4" "$5"
   ;;
 apt)
   case "${*:2}" in
@@ -618,14 +653,20 @@ run_apt_sh() { # run_apt_sh [stub dir first on PATH]: the script as `wget -qO- â
   env -i HOME="$TMP/home" PATH="${1:+$1:}$STUBS:/usr/bin:/bin" TMPDIR="$SCRIPT_TMP" LANG=C.UTF-8 \
     APT_CONFIG="$CLEAN/etc/apt/apt.conf" STUB_ROOT="$CLEAN" STUB_STEPS="$STEPS" \
     STUB_URL="$GITHUB_BASE$DOWNLOAD_PATH" STUB_GITHUB="$GITHUB_BASE" STUB_LOCAL="$LOCAL_BASE" \
-    sh <"$APT_SH" >"$APT_SH_OUT" 2>&1
+    sh <"${RUN_SH:-$TEST_APT_SH}" >"$APT_SH_OUT" 2>&1
 }
 installed_version() { dpkg-query --admindir="$CLEAN/var/lib/dpkg" -W -f '${Status} ${Version}' "$PKG" 2>/dev/null; }
 installed_ok() { test "$(installed_version)" = "install ok installed $FULL_VER"; }
-expected_steps() {
-  printf 'wget %s\n' "$GITHUB_BASE${DOWNLOAD_PATH}vr-telex.gpg" "$GITHUB_BASE${DOWNLOAD_PATH}vr-telex.sources"
+downloads() { printf 'wget %s\n' "$GITHUB_BASE${DOWNLOAD_PATH}"{SHA256SUMS,SHA256SUMS.asc,vr-telex.gpg,vr-telex.sources}; }
+expected_steps() { # expected_steps [new|existing]: no source there yet (default), or a non-empty one
+  downloads
   printf 'sudo install -m 0644 vr-telex.gpg /usr/share/keyrings/vr-telex.gpg\n'
-  printf 'sudo install -m 0644 vr-telex.sources /etc/apt/sources.list.d/vr-telex.sources\n'
+  printf 'sudo test -s /etc/apt/sources.list.d/vr-telex.sources\n'
+  if [ "${1:-new}" = new ]; then
+    printf 'sudo install -m 0644 vr-telex.sources /etc/apt/sources.list.d/vr-telex.sources\n'
+  else
+    printf 'sudo cmp -s -- /etc/apt/sources.list.d/vr-telex.sources vr-telex.sources\n'
+  fi
   printf 'sudo apt update\nsudo apt install -y %s\n' "$PKG"
   printf 'vr-telex-setup package: install ok installed %s\n' "$FULL_VER"
 }
@@ -645,10 +686,15 @@ one_source_one_key() {
 new_aptroot "$CLEAN"
 check "clean system: no apt source, keyring or package" empty_system
 check "vr-telex-apt.sh exits 0 on a clean system" run_apt_sh
-check "  ... downloads both files as the user, places them with sudo install -m 0644, sudo apt update, sudo apt install -y, then vr-telex-setup as the user" \
+check "  ... downloads SHA256SUMS, its signature and both files as the user, places them with sudo install -m 0644, sudo apt update, sudo apt install -y, then vr-telex-setup as the user" \
   steps_are "$(expected_steps)"
-from_release() { served "GET /release-assets/rel-apt/vr-telex\.gpg 200" && served "GET /release-assets/rel-apt/vr-telex\.sources 200"; }
-check "  ... the keyring and source came from the latest release's assets" from_release
+from_release() {
+  local f
+  for f in SHA256SUMS SHA256SUMS\\.asc vr-telex\\.gpg vr-telex\\.sources; do
+    served "GET /release-assets/rel-apt/$f 200" || return 1
+  done
+}
+check "  ... all four came from the latest release's assets" from_release
 check "  ... $PKG $FULL_VER is installed" installed_ok
 check "  ... and its temp dir is gone" no_temp_left
 check "one apt source and one keyring, the packaged ones" one_source_one_key
@@ -665,8 +711,20 @@ check "the install tells the user to run vr-telex-setup" grep -q "vr-telex-setup
 check "apt-get update after the install: no warning (no duplicate source)" update_ok "$TMP/apt-sh-update2.log"
 check "apt-cache policy: installed $FULL_VER from the repository" policy_has -qx "  Installed: $FULL_VER"
 check "running vr-telex-apt.sh again exits 0" run_apt_sh
+check "  ... compares the source in place with the release copy and leaves it (same bytes)" steps_are "$(expected_steps existing)"
 check "  ... still one source and one keyring" one_source_one_key
 check "  ... and $PKG still installed" installed_ok
+check "  ... and says nothing about a kept source" quiet_run
+# README > Update: "Enabled: no" stops updates; running the line again (for
+# example to repair the install) keeps that edit and says so.
+{ cat "$TEST_SOURCES" && printf 'Enabled: no\n'; } >"$CLEAN_SOURCE"
+cp "$CLEAN_SOURCE" "$TMP/disabled.sources"
+check "running it again over a source the user edited (Enabled: no) exits 0" run_apt_sh
+check "  ... leaves the edited source as it is" cmp -s "$CLEAN_SOURCE" "$TMP/disabled.sources"
+check "  ... says it kept it, in one line" \
+  test "$(grep -c "kept your /etc/apt/sources.list.d/vr-telex.sources" "$APT_SH_OUT")" = 1
+check "  ... runs the other steps" steps_are "$(expected_steps existing)"
+check "  ... and $PKG is still installed" installed_ok
 removes_all() {
   apt_ apt-get remove -y "$PKG" >"$TMP/apt-remove.log" 2>&1 && [[ "$(installed_version)" != *" installed "* ]] &&
     [ ! -e "$CLEAN_SOURCE" ] && [ ! -e "$CLEAN_KEYRING" ]
@@ -695,23 +753,96 @@ release_copy rel-nosource
 rm -f "$WWW/rel-nosource/vr-telex.sources"
 new_aptroot "$CLEAN"
 stops_at_download() {
-  ! run_apt_sh && steps_are "$(expected_steps | head -n 2)" && empty_system && no_temp_left &&
+  ! run_apt_sh && steps_are "$(downloads)" && empty_system && no_temp_left &&
     grep -q "could not download .*vr-telex\.sources; nothing was changed" "$APT_SH_OUT"
 }
 check "a failed download stops vr-telex-apt.sh before sudo, says so and that nothing changed (nothing placed or installed, temp dir gone)" stops_at_download
-# A failed apt update stops it before the install: a release whose keyring
-# does not verify its repository.
+
+# CWE-494: what the release serves is checked before the first sudo. Each
+# case: a clean system, the script exits non-zero after the four downloads,
+# with no sudo call, says why and that nothing changed, nothing is placed or
+# installed and its temp dir is gone.
+refused_before_sudo() { # refused_before_sudo <reason (grep -F)>
+  ! run_apt_sh && steps_are "$(downloads)" && empty_system && no_temp_left &&
+    grep -qF -- "$1" "$APT_SH_OUT" && grep -q "nothing was changed" "$APT_SH_OUT"
+}
+NOT_KEY="vr-telex.gpg is not the vr-telex release key ($REAL_FPR)"
+NOT_KEY_TEST="vr-telex.gpg is not the vr-telex release key ($FPR)"
+BAD_SIG="the signature of SHA256SUMS does not verify with the vr-telex release key"
+# Another key, with SHA256SUMS listing it and signed by it (every asset swapped).
 release_copy rel-otherkey
 cp "$OTHER_KEYRING" "$WWW/rel-otherkey/vr-telex.gpg"
+sign_sums rel-otherkey "$OTHER_KEYS" "$OTHER_FPR" ""
+new_aptroot "$CLEAN"
+check "refused: a keyring with another key, listed in a SHA256SUMS signed by that key" refused_before_sudo "$NOT_KEY_TEST"
+# The release key plus another one: apt would trust both (Signed-By).
+release_copy rel-twokeys
+cat "$KEYRING" "$OTHER_KEYRING" >"$WWW/rel-twokeys/vr-telex.gpg"
+sign_sums rel-twokeys
+new_aptroot "$CLEAN"
+check "refused: a keyring with the release key and one more, in a correctly signed SHA256SUMS" refused_before_sudo "$NOT_KEY_TEST"
+# The script as published pins the real key: the throwaway release is refused.
+publish rel-apt
+new_aptroot "$CLEAN"
+refused_real_pin() { RUN_SH=$APT_SH refused_before_sudo "$NOT_KEY"; }
+check "refused: the unchanged script (real fingerprint) against the throwaway-key release" refused_real_pin
+# A tampered source (Trusted: yes), SHA256SUMS left as published.
+release_copy rel-tampered
+printf 'Trusted: yes\n' >>"$WWW/rel-tampered/vr-telex.sources"
+new_aptroot "$CLEAN"
+check "refused: a source that does not match the signed SHA256SUMS" \
+  refused_before_sudo "vr-telex.sources does not match the signed SHA256SUMS"
+# The keyring is checked against SHA256SUMS too: a signed list that names
+# other bytes for it.
+release_copy rel-keyhash
+sed -i "s/^[0-9a-f]\{64\}  vr-telex\.gpg\$/$(printf '0%.0s' {1..64})  vr-telex.gpg/" "$WWW/rel-keyhash/SHA256SUMS"
+sign_only rel-keyhash
+new_aptroot "$CLEAN"
+check "refused: a keyring whose bytes are not the ones the signed SHA256SUMS lists" \
+  refused_before_sudo "vr-telex.gpg does not match the signed SHA256SUMS"
+# SHA256SUMS rewritten for the tampered source, its signature left as it was.
+release_copy rel-badsig
+printf 'Trusted: yes\n' >>"$WWW/rel-badsig/vr-telex.sources"
+(cd "$WWW/rel-badsig" && sha256sum -- "$FULL_NAME" vr-telex-apt.sh vr-telex.gpg vr-telex.sources >SHA256SUMS)
+new_aptroot "$CLEAN"
+check "refused: a SHA256SUMS whose signature does not verify" refused_before_sudo "$BAD_SIG"
+# SHA256SUMS as published, signed by another key.
+release_copy rel-othersig
+sign_only rel-othersig "$OTHER_KEYS" "$OTHER_FPR" ""
+new_aptroot "$CLEAN"
+check "refused: a SHA256SUMS signed by another key" refused_before_sudo "$BAD_SIG"
+# A signed SHA256SUMS that does not list the source.
+release_copy rel-unlisted
+sed -i '/  vr-telex\.sources$/d' "$WWW/rel-unlisted/SHA256SUMS"
+sign_only rel-unlisted
+new_aptroot "$CLEAN"
+check "refused: a signed SHA256SUMS that does not list vr-telex.sources" \
+  refused_before_sudo "vr-telex.sources does not match the signed SHA256SUMS"
+
+# An empty source (what a failed download by hand leaves) is written like a
+# missing one, as postinst does.
+publish rel-apt
+new_aptroot "$CLEAN"
+: >"$CLEAN_SOURCE"
+check "an empty source in place: vr-telex-apt.sh exits 0" run_apt_sh
+check "  ... writes the source over it and runs every step" steps_are "$(expected_steps)"
+check "  ... with the packaged source and keyring" one_source_one_key
+
+# A failed apt update stops it before the install: a release whose
+# repository has no Release file.
+release_copy rel-norepo
+rm -f "$WWW/rel-norepo/"{InRelease,Release,Release.gpg}
+new_aptroot "$CLEAN"
 stops_at_update() {
-  ! run_apt_sh && steps_are "$(expected_steps | head -n 5)" && [ -z "$(installed_version)" ] &&
+  ! run_apt_sh && steps_are "$(expected_steps | head -n 8)" && [ -z "$(installed_version)" ] &&
     grep -q "apt update failed" "$APT_SH_OUT" &&
     grep -qF "sudo rm /usr/share/keyrings/vr-telex.gpg /etc/apt/sources.list.d/vr-telex.sources" "$APT_SH_OUT"
 }
 check "a failed apt update stops vr-telex-apt.sh before the install (vr-telex-setup not run) and says how to fix or undo it" stops_at_update
 publish rel-apt
 check "  ... running it again exits 0" run_apt_sh
-check "  ... runs every step" steps_are "$(expected_steps)"
+check "  ... runs every step (the source placed by the failed run has the release's bytes)" \
+  steps_are "$(expected_steps existing)"
 check "  ... installs $PKG" installed_ok
 check "  ... with the packaged source and keyring" one_source_one_key
 stop_http

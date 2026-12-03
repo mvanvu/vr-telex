@@ -80,7 +80,8 @@ new version. Until you run it (or restart the computer) the old version keeps ru
 Other users of the machine run `vr-telex-setup` again themselves.
 
 To stop apt from updating vr-telex, add the line `Enabled: no` to
-`/etc/apt/sources.list.d/vr-telex.sources`; the package keeps a file you edited.
+`/etc/apt/sources.list.d/vr-telex.sources`; the package and `vr-telex-apt.sh` keep a file
+you edited.
 
 Alternatively, update without apt by running the install script the package installs:
 
@@ -103,7 +104,10 @@ sudo apt remove vr-telex
 `sudo apt remove vr-telex` also removes the apt source and the release key, so
 `apt update` stops checking for vr-telex. `sudo apt purge vr-telex` removes nothing more
 from the system: the package keeps no configuration of its own, and the per-user files are
-what `vr-telex-setup --remove` restores.
+what `vr-telex-setup --remove` restores. If the package was removed first, GNOME's
+input-source switch shortcuts stay off: reinstall it, run `vr-telex-setup --remove` and
+remove it again, or set them in Settings > Keyboard > Keyboard Shortcuts > Typing (the
+removal message says so too).
 
 ### Install with apt
 
@@ -114,13 +118,17 @@ amd64). Run as your own user, without `sudo`:
 wget -qO- https://github.com/mvanvu/vr-telex/releases/latest/download/vr-telex-apt.sh | sh
 ```
 
-`vr-telex-apt.sh` downloads the release key `vr-telex.gpg` and the apt source
-`vr-telex.sources` from the latest release (a failed download changes nothing), places
+`vr-telex-apt.sh` downloads the release key `vr-telex.gpg`, the apt source
+`vr-telex.sources`, `SHA256SUMS` and `SHA256SUMS.asc` from the latest release. Before it
+uses `sudo` it checks that `vr-telex.gpg` holds the release key, fingerprint
+`2C30E91F97E5A566BEFF373736C30B9165329B85` (as in `packaging/apt/vr-telex.asc`, written
+into the script), and no other key, that `SHA256SUMS` is signed with that key and that both
+files match it; a failed download or check stops it and changes nothing. It then places
 them as `/usr/share/keyrings/vr-telex.gpg` and `/etc/apt/sources.list.d/vr-telex.sources`
-with `sudo`, then runs `sudo apt update`, `sudo apt install -y vr-telex` and
-`vr-telex-setup`. It refuses to run as root. apt checks the repository with that key only
-(`Signed-By`), whose fingerprint is `2C30E91F97E5A566BEFF373736C30B9165329B85` (as in
-`packaging/apt/vr-telex.asc`); `gpg --show-keys /usr/share/keyrings/vr-telex.gpg` shows
+with `sudo` (a source already there that you edited, for example with `Enabled: no`, is
+kept, and the script says so), then runs `sudo apt update`, `sudo apt install -y vr-telex`
+and `vr-telex-setup`. It refuses to run as root. apt checks the repository with that key
+only (`Signed-By`); `gpg --show-keys /usr/share/keyrings/vr-telex.gpg` shows
 it. Like `vr-telex-install.sh`, the script itself is trusted on HTTPS alone; to read it
 first, download it with
 `wget -qO vr-telex-apt.sh https://github.com/mvanvu/vr-telex/releases/latest/download/vr-telex-apt.sh`
