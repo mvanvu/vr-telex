@@ -105,3 +105,33 @@ QC_PASS FB-1
 | Shell quality (CI shellcheck) | PASS |
 
 QC_PASS FB-3
+
+## Sign-off
+Commit 3905059 (v0.1.4). Engine: shell + real Chrome in the e2e sandbox. Logs in qa-artifacts/signoff/. Build dir was /tmp/vrs-t (the fe-fcitx bus tests bind a unix socket under CARGO_TARGET_TMPDIR; a target dir inside the workspace exceeds the 108-byte socket path limit, a first run there failed 15 bus tests for that reason only). Removed afterwards.
+1. `cargo test --workspace --locked`: rc 0, 278 passed, 0 failed, 1 ignored (1-test.log)
+2. `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings`: rc 0 (2-guard.log)
+3. `bash tests/install/run.sh`: rc 0, 61 scenarios, 0 failed (3-install.log)
+4. `bash tests/apt/run.sh`: rc 0, PASS (4-apt.log)
+5. `repack.sh` (v0.1.2 binary, working-tree files, version 0.1.4-1; binary not rebuilt) + `VR_TELEX_DEB_STRICT=1 bash tests/deb/run.sh <deb>`: rc 0, PASS, 101 ok, 0 FAIL (5-deb.log)
+6. `bash tests/get/run.sh`: rc 0, PASS (6-get.log)
+7. CI shellcheck (both commands, shellcheck 0.11.0): rc 0, no findings (7-sc1.log, 7-sc2.log)
+8. e2e Chrome, `--ime daemon --apps chrome --runs 1 --words 300 --seed 20261124 --scenarios "controlled focus toggle"` with release daemon built at HEAD: FB-1 PASS (44 chars, each once), AC-3 PASS (việt / đường), AC-4 PASS (toggle VI->EN 2 ms, EN->VI 1 ms), SEC-1 PASS; AC-2:chrome-1 FAIL (1907 vs 1906 chars, replaced 2, known unrelated Doer); AC-10 INCOMPLETE (unit-measured). (8-e2e.log)
+
+## Rule check sign-off
+| Rule | Status | Evidence |
+|---|---|---|
+| AC-1 | pass | e2e FB-1 PASS, controlled input each char once |
+| AC-2 | pass | FB-1 task QC (vieejt/dduowcj/BackSpace) + e2e window-switch/controlled PASS; chrome-1 Doer diff known unrelated |
+| AC-3 | pass | cargo test 278/0; e2e AC-3, AC-4 PASS |
+| AC-4 | pass | regression tests in cargo test (0 failed) + FB-1 e2e scenario |
+| AC-5 | pass | tests/apt release.yml checks ok; FB-2 QC |
+| AC-6 / AC-6c | pass | tests/apt PASS, tests/get PASS |
+| AC-7 | pass | tests/deb strict 101 ok, 0 FAIL |
+| AC-8 / AC-9 | pass | tests/apt install message + README check ok |
+| AC-10 | pass | tests/install 61/0 (switch_keys_* scenarios) |
+| AC-11 | pass | tests/install switch_keys_user_edit/upgrade/default PASS; FB-3 re-check |
+| AC-12 | pass | tests/install message checks; FB-3 QC |
+
+Unverified: .deb binary is the v0.1.2 release binary (cargo-deb absent), so the packaged binary at 0.1.4 is not exercised by tests/deb; terminal e2e checks not run (sandbox); AC-2:chrome-1 mismatch pre-existing.
+
+QC_PASS sign-off
