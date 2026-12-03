@@ -53,3 +53,4 @@
 - 13:37 P5-1 correctness re-check: RECHECK_PASS (3 fixed, no new). Waiting on security re-check + qc.
 - 13:37 P5-1 security re-check: RECHECK_PASS (CWE-494 fixed, nothing new). Waiting on qc.
 - 13:37 P5-1 qc: QC_PASS (apt 119, deb strict, get, install 2 scenarios, shellcheck; refusal cases before sudo; edited source kept). P5-1 done. Release: push master + tag v0.1.4 (user approval at hand-off).
+- 13:38 push held: origin/master was rewritten on another machine (06:36: author mvanvu@gmail.com, AI trailers removed, + aaddd19 .claude/settings.json disables attribution); tree of 45db890 == local 14bff2a. Local master = old history + 15 run commits (authored vu_mai@fastboy.net, with Co-Authored-By). Diverged → no rebase/rewrite without the user (BASE rule). Held for user: replay the 15 commits onto origin/master as mvanvu <mvanvu@gmail.com> without trailers, then push + tag v0.1.4.

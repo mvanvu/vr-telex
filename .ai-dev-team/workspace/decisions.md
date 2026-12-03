@@ -14,3 +14,7 @@
 - Cause: Ctrl+Space is GNOME's own switch-input-source binding (user's setting, D33), switching xkb:us ↔ ibus:vr-telex.
 - Leader reading (user away; confirm-on-return): setup clears org.gnome.desktop.wm.keybindings switch-input-source and switch-input-source-backward (saved with the other gsettings it records; --remove / uninstall restore them); input-sources list unchanged.
 - Live machine, 11:58 (leader, at the user's request): both bindings set to []. Undo: gsettings set org.gnome.desktop.wm.keybindings switch-input-source "['<Control>space']"; gsettings set org.gnome.desktop.wm.keybindings switch-input-source-backward "['<Shift><Control>space']".
+
+## D-FB-4 (leader, user away) — release push held
+- origin/master was rewritten (same trees, new author mvanvu@gmail.com, no AI trailers, plus .claude/settings.json turning attribution off). Local master diverged (no merge base).
+- Rebase / author rewrite is never done without the user: push and tag v0.1.4 held. Proposed on return: replay the run's 15 commits onto origin/master with author mvanvu <mvanvu@gmail.com> and no Co-Authored-By trailer (matching the project's new setting), set the repo's user.name/user.email to that identity, rerun guard + tests on the result, then push master and tag v0.1.4.
