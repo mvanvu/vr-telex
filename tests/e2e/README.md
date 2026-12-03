@@ -49,8 +49,11 @@ Controlled input (`controlled`, FB-1): the test page has an input that writes it
 then the new one on every `input` event, as a React-controlled search box does. Chrome then keeps the
 preedit in the value as plain text and tells no one but its surrounding text; the engine sees that,
 drops the preedit without a second copy and holds the words of that field until they end (D-FB-1).
-The case types `media dduowcj vieejt medix`, BackSpace, `a`, Space in one injection; the field must
-read `media được việt media `.
+The case types `media dduowcj vieejt medix`, BackSpace, `a`, Space, then Ctrl+Shift, `vieejt` in EN,
+Ctrl+Shift, `dduowcj` in one injection, and in a second one `medi`, a 0.8 s pause, `a`, Space,
+`vieejt` and another pause: the field must read `media được việt media vieejt được media việt`. The
+pauses check D-FB-2: held letters go into the field after a pause without a key, and the focus-out at
+the end of an injection, which drops held letters, then finds none.
 
 Address-bar suggestions (`suggest`): pages of a local site are seeded into Chrome's history, then each
 case (`word:key`, or `word:key+key` for keys typed one after the other) runs in EN mode — the engine

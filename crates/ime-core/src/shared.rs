@@ -88,6 +88,21 @@ impl SharedIme {
         self.call(id, |ime| ime.preedit_taken(id, taken))
     }
 
+    /// See [`Ime::preedit_returned`].
+    pub fn preedit_returned(&self, id: CtxId) -> Option<Vec<Action>> {
+        self.call(id, |ime| ime.preedit_returned(id))
+    }
+
+    /// See [`Ime::holding`].
+    pub fn holding(&self, id: CtxId) -> bool {
+        self.lock().holding(id)
+    }
+
+    /// See [`Ime::commit_held`].
+    pub fn commit_held(&self, id: CtxId) -> Vec<Action> {
+        self.call(id, |ime| ime.commit_held(id))
+    }
+
     /// Characters of the word in progress: a length, safe to log.
     pub fn buffered_len(&self, id: CtxId) -> usize {
         self.lock().buffered_len(id)

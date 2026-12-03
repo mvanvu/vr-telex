@@ -32,3 +32,26 @@ QC_FAIL FB-2
 | AC-5, AC-7, AC-8, AC-9 | pass | unchanged; tests/apt 98 ok |
 
 QC_PASS FB-2
+
+## QC FB-1
+Engine: real Chrome in the tests/e2e headless GNOME Shell sandbox, daemon built at cb41300 (`qa-artifacts/FB-1/qc/target/release/vr-telex`), seed 20261124, 300 words, 1 run. Command: `VR_TELEX_BIN=... run-heavy.sh bash tests/e2e/run.sh --ime daemon --apps chrome --runs 1 --words 300 --seed 20261124 --scenarios "controlled focus focus-kept toggle password fb1x" --skip-install --allow-incomplete` from a copy of tests/e2e (copy adds a plain input `q` and scenario `fb1x`; project tree untouched). Log: `qa-artifacts/FB-1/qc/e2e-qc2.log`. (First run e2e-qc.log had an empty corpus because my copy lacked the golden file; discarded.)
+- AC-1 PASS: `RESULT FB-1 PASS controlled input holds the 22 characters typed, each once` (`media được việt media `, after BackSpace/a/Space).
+- AC-2 PASS: same run: `vieejt`->`việt`, later `dduowcj`->`được`, `medix`+BackSpace+`a`->`media`. Extra: X1/X2 below.
+- AC-3 PASS: AC-3 (window switch `việt`, click elsewhere `đường`), AC-4 toggle (VI->EN 3 ms, EN->VI 1 ms), AC-7 PASS. AC-2:chrome-1 FAIL `replaced 2` (Doer, known, also on base). AC-3:kept FAIL "terminal window did not appear" (sandbox, known). Base-build comparison skipped: dev's e2e-base FAIL / e2e-fix PASS logs exist.
+- D-FB-1 cost: PARTIALLY CONFIRMED. X5 fresh focus: `dduowcj aas ` -> `dđược aas ` (cost on the first word, as accepted). But X3c: after Ctrl+Shift to EN and back to VI in the same focus, the first word `dduowcj` again came out `dđược` (c=`media việt vieejt dđược việt `). So the cost recurs after each EN->VI toggle, not only once per focus.
+- Extra, focus switch mid-word: X1a typed `media vieejt` in controlled c, Tab: c=`media việt`, q=`` (held word committed into the field it was typed in); X1b typing in q afterwards `việt ` fine. X2a `vieejt dduowcj` in plain q, Shift+Tab: q=`việt được`, c=`` (nothing leaked); X2b typing in c then `việt được ` fine. No word landed in the wrong field. Caveat: Tab in the sandbox keeps the keyboard in the same injection; the dev's noted residual risk (late commit after real focus change) is not excluded for a desktop.
+- Extra, Ctrl+Shift: X3a toggle to EN after `media việt `: indicator EN, field unchanged; EN word typed raw (`vieejt`), back to VI indicator VI, works (but see cost above). X4 toggle mid-word: held `việt` committed on toggle (`media việt`), EN typing raw, back to VI `việt` ok.
+- SEC-1: scan run: 60 tokens, 4042 files, 617 journal lines, 1 hit: `/tmp/claude-1000/-home-vu-dev-DEV-vr-ide/.../scratchpad/vi.toml` (another project's session scratchpad, 94 KB, mtime during the run; not a product output). All run logs (ime/daemon stderr+stdout, shell, systemd, stderr) clean. Treated as environmental false positive, product SEC-1 pass; the PASS line prints only a length.
+
+## Rule check FB-1
+| Rule | Result | Evidence |
+|---|---|---|
+| AC-1 | pass | FB-1 PASS in e2e-qc2.log |
+| AC-2 | pass | FB-1 PASS (Telex, BackSpace); only known `Doer` mismatch |
+| AC-3 | pass | AC-3, AC-4, AC-7 PASS; plain q field in fb1x correct |
+| D-FB-1 cost | partial | once per focus confirmed (X5); recurs after EN->VI toggle (X3c `dđược`) |
+| SEC-1 | pass (env hit) | run logs clean; sole hit is a foreign scratchpad file |
+
+Defects: DEF-1 (minor, within D-FB-1 spirit but wider than stated): accepted cost `dđược` recurs on the first word after an EN->VI toggle inside a held controlled field. Repro: focus controlled input, type `media `, Ctrl+Shift, Ctrl+Shift, type `dduowcj ` -> `dđược`. Artifact: qa-artifacts/FB-1/qc/e2e-qc2.log (X3c). Leader decides accept/fix.
+
+QC_PASS FB-1

@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use ime_core::{Action, Caps, CtxId, KeyEvent, MAX_WORD_KEYS, Mode, ModeWatch, Mods, SharedIme};
 use tokio::net::UnixStream;
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep_until, timeout};
 use zbus::connection::{AuthMechanism, Builder};
 use zbus::export::futures_core::Stream;
 use zbus::message::{Body, Flags, Header, Type};
@@ -184,6 +184,11 @@ struct Context {
     cursor: Option<u32>,
     /// The cursor when the shown preedit appeared.
     word_start: Option<u32>,
+    /// Where the word started whose preedit the field was found to take,
+    /// until that is confirmed: a report with the cursor back there means
+    /// the field showed the preedit as its own text and dropped it with the
+    /// preedit (`Session::field_report`).
+    took_from: Option<u32>,
 }
 
 impl Context {
@@ -205,18 +210,39 @@ impl Context {
 enum Event {
     Message(Option<zbus::Result<Message>>),
     Mode(Option<Mode>),
+    /// No key came for the pause a held word waits for.
+    Pause,
 }
 
-/// The next message of the client, or a mode change made anywhere.
-async fn next_event(messages: &mut MessageStream, watch: Option<&mut ModeWatch>) -> Event {
+/// The next message of the client, a mode change made anywhere, or the end
+/// of the pause a held word waits for. A message that is already there comes
+/// first: a `FocusOut` must not lose the race against the pause.
+async fn next_event(
+    messages: &mut MessageStream,
+    watch: Option<&mut ModeWatch>,
+    pause: Option<Instant>,
+) -> Event {
     let mut next = |cx: &mut std::task::Context<'_>| Pin::new(&mut *messages).poll_next(cx);
-    let Some(watch) = watch else {
-        return Event::Message(poll_fn(next).await);
-    };
-    let mut changed = pin!(watch.changed());
-    poll_fn(|cx| match next(cx) {
-        Poll::Ready(message) => Poll::Ready(Event::Message(message)),
-        Poll::Pending => changed.as_mut().poll(cx).map(Event::Mode),
+    let mut changed = pin!(async {
+        match watch {
+            Some(watch) => watch.changed().await,
+            None => std::future::pending().await,
+        }
+    });
+    let mut paused = pin!(async {
+        match pause {
+            Some(at) => sleep_until(at).await,
+            None => std::future::pending().await,
+        }
+    });
+    poll_fn(|cx| {
+        if let Poll::Ready(message) = next(cx) {
+            return Poll::Ready(Event::Message(message));
+        }
+        if let Poll::Ready(mode) = changed.as_mut().poll(cx) {
+            return Poll::Ready(Event::Mode(mode));
+        }
+        paused.as_mut().poll(cx).map(|()| Event::Pause)
     })
     .await
 }
@@ -245,9 +271,11 @@ pub(crate) async fn serve(stream: UnixStream, id: u64, peer: Peer, shared: Arc<S
         shared,
         greeted: false,
         contexts: HashMap::new(),
+        pause: None,
     };
     loop {
-        let step = match next_event(&mut messages, watch.as_mut()).await {
+        let pause = session.pause.map(|(_, at)| at);
+        let step = match next_event(&mut messages, watch.as_mut(), pause).await {
             Event::Message(Some(Ok(message))) => session.handle(&message, watch.as_mut()).await,
             // The client left, or sent something that is not D-Bus.
             Event::Message(_) => break,
@@ -256,6 +284,7 @@ pub(crate) async fn serve(stream: UnixStream, id: u64, peer: Peer, shared: Arc<S
                 watch = None;
                 Ok(())
             }
+            Event::Pause => session.pause_ended().await,
         };
         if step.is_err() {
             break;
@@ -273,6 +302,9 @@ struct Session {
     greeted: bool,
     /// The contexts this connection created, by the number in their path.
     contexts: HashMap<u64, Context>,
+    /// The context whose field holds letters back, and when they go into it
+    /// if no key comes first (D-FB-2). One at a time: keys go to one field.
+    pause: Option<(u64, Instant)>,
 }
 
 impl Drop for Session {
@@ -639,6 +671,7 @@ impl Session {
                         asked_surrounding: false,
                         cursor: None,
                         word_start: None,
+                        took_from: None,
                     },
                 );
                 self.reply(call, IBUS_UNIQUE, &(object,)).await
@@ -730,6 +763,7 @@ impl Session {
                     },
                 );
                 self.emit(number, &result.actions, Cause::Engine).await?;
+                self.wait_for_pause(number, id);
                 self.reply(call, IBUS_UNIQUE, &(result.handled,)).await?;
                 // A Ctrl+Shift tap ended with this key: show the new mode
                 // right behind the reply.
@@ -744,16 +778,21 @@ impl Session {
                     // Another field: its first report says where its cursor is.
                     context.cursor = None;
                     context.word_start = None;
+                    context.took_from = None;
                 }
                 self.reply(call, IBUS_UNIQUE, &()).await?;
                 self.register_properties().await
             }
+            // A field that takes the preedit drops the letters it holds back
+            // here (D-FB-2): nothing is left for the pause.
             (None | Some(CONTEXT_IFACE), "FocusOut") => {
+                self.stop_waiting(number);
                 let actions = ime.focus_out(id);
                 self.emit(number, &actions, Cause::FocusOut).await?;
                 self.reply(call, IBUS_UNIQUE, &()).await
             }
             (None | Some(CONTEXT_IFACE), "Reset") => {
+                self.stop_waiting(number);
                 let actions = ime.reset(id);
                 self.emit(number, &actions, Cause::Reset).await?;
                 self.reply(call, IBUS_UNIQUE, &()).await
@@ -806,6 +845,7 @@ impl Session {
             }
             (None | Some(SERVICE_IFACE), "Destroy") => {
                 self.contexts.remove(&number);
+                self.stop_waiting(number);
                 // The context is gone on the client's side: nothing can be
                 // sent for it any more.
                 drop(ime.destroy_context(id));
@@ -899,6 +939,18 @@ impl Session {
         let at = (cursor == anchor).then_some(cursor);
         if !context.preedit_shown {
             context.cursor = at;
+            // The cursor is back where the taken word started: the field
+            // showed the preedit as its own text and dropped it when the
+            // preedit went, so it took nothing and the preedit comes back.
+            let back = context.took_from.is_some() && context.took_from == at;
+            if back {
+                context.took_from = None;
+            }
+            let id = context.id;
+            if let Some(actions) = back.then(|| self.shared.ime.preedit_returned(id)).flatten() {
+                self.stop_waiting(number);
+                return self.emit(number, &actions, Cause::Engine).await;
+            }
             return Ok(());
         }
         let (Some(start), Some(at)) = (context.word_start, at) else {
@@ -922,8 +974,43 @@ impl Session {
         self.emit(number, &actions, Cause::Engine).await?;
         if let Some(context) = self.contexts.get_mut(&number) {
             context.cursor = Some(at);
+            context.took_from = Some(start);
         }
         Ok(())
+    }
+
+    /// After a key: while the field holds letters back, they go into it when
+    /// no key follows for the pause (D-FB-2); each key starts the pause anew.
+    fn wait_for_pause(&mut self, number: u64, id: CtxId) {
+        let watched = self
+            .contexts
+            .get(&number)
+            .is_some_and(|context| context.watches_fields);
+        if watched && self.shared.ime.holding(id) {
+            let at = Instant::now() + self.shared.limits.held_commit_pause;
+            self.pause = Some((number, at));
+        } else {
+            self.stop_waiting(number);
+        }
+    }
+
+    fn stop_waiting(&mut self, number: u64) {
+        if self.pause.is_some_and(|(waiting, _)| waiting == number) {
+            self.pause = None;
+        }
+    }
+
+    /// No key came for the pause: the held letters go into the field, which
+    /// still has the focus, since no `FocusOut` or `Reset` came either.
+    async fn pause_ended(&mut self) -> Step {
+        let Some((number, _)) = self.pause.take() else {
+            return Ok(());
+        };
+        let Some(id) = self.contexts.get(&number).map(|context| context.id) else {
+            return Ok(());
+        };
+        let actions = self.shared.ime.commit_held(id);
+        self.emit(number, &actions, Cause::Engine).await
     }
 
     /// Sends the client what the IME decided, in order.
@@ -955,6 +1042,8 @@ impl Session {
                 Cause::Engine => false,
             };
         let mut word_start = context.word_start;
+        // After a commit the field's text grew: the taken word is confirmed.
+        let mut took_from = context.took_from;
         // A client that commits its preedit itself moves its cursor.
         let mut field_cursor = if skip_commit { None } else { context.cursor };
 
@@ -1012,6 +1101,7 @@ impl Session {
                 Action::Commit(text) => match ibus::text(text) {
                     Ok(text) => {
                         field_cursor = None;
+                        took_from = None;
                         self.signal(&path, CONTEXT_IFACE, "CommitText", &(text,))
                             .await
                     }
@@ -1040,6 +1130,7 @@ impl Session {
             context.preedit_shown = shown;
             context.word_start = word_start;
             context.cursor = field_cursor;
+            context.took_from = took_from;
         }
         result
     }

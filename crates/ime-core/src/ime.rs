@@ -145,8 +145,12 @@ struct Context {
     /// until the focus changes, words are held and committed at their end.
     takes_preedit: bool,
     /// The start of the word in progress that the field took, as it took it.
-    /// Part of the word, wiped with it (SEC-4).
+    /// Part of the word, wiped with it (SEC-4). After a pause it is all the
+    /// word the field holds ([`Ime::commit_held`]).
     taken: String,
+    /// The field reported a preedit as its own text and lost it when it was
+    /// taken away: until the focus changes it is not watched again.
+    reports_preedit: bool,
 }
 
 impl Context {
@@ -160,6 +164,7 @@ impl Context {
             last: Lang::Unknown,
             takes_preedit: false,
             taken: String::new(),
+            reports_preedit: false,
         }
     }
 
@@ -248,6 +253,26 @@ impl Context {
     fn flush_away_and_forget(&mut self, out: &mut Vec<Action>) {
         self.flush_away(out);
         self.last = Lang::Unknown;
+    }
+
+    /// As [`Context::flush_away_and_forget`] for a `Reset` or `FocusOut`, except
+    /// in a field that takes the preedit: there the letters held back are
+    /// dropped. GNOME Shell delivers a commit that answers these to whatever
+    /// has the focus by the time it arrives, another field or another
+    /// application (D-FB-2); what the field already holds stays.
+    fn end_word_on_leave(&mut self, out: &mut Vec<Action>) {
+        if self.takes_preedit {
+            self.overflowed = false;
+            self.forget_word();
+            self.last = Lang::Unknown;
+        } else {
+            self.flush_away_and_forget(out);
+        }
+    }
+
+    /// Letters of the word in progress that the field does not hold yet.
+    fn holds_back(&self) -> bool {
+        self.takes_preedit && self.edit() == Edit::Hold && self.composer.text() != self.taken
     }
 
     /// Changes the word with `change` and tells the client what to show.
@@ -383,25 +408,29 @@ impl Ime {
             ctx.last = Lang::Unknown;
             if ctx.composer.is_empty() {
                 ctx.takes_preedit = false;
+                ctx.reports_preedit = false;
             }
         }
     }
 
-    /// Commits the word, never drops it (B3).
+    /// Commits the word, never drops it (B3), except the letters a field
+    /// that takes the preedit does not hold yet (D-FB-2).
     pub fn focus_out(&mut self, id: CtxId) -> Vec<Action> {
         let Some(ctx) = self.contexts.get_mut(&id) else {
             return Vec::new();
         };
         ctx.tap.reset();
         let mut out = std::mem::take(&mut ctx.pending);
-        ctx.flush_away_and_forget(&mut out);
+        ctx.end_word_on_leave(&mut out);
         ctx.takes_preedit = false;
+        ctx.reports_preedit = false;
         out
     }
 
     /// Commits the word, never drops it: a click or a cursor move (B3).
     /// A preedit client that commits its shown preedit on reset keeps the
-    /// shown text instead of the finished one (D12).
+    /// shown text instead of the finished one (D12). A field that takes the
+    /// preedit loses the letters it does not hold yet (D-FB-2).
     pub fn reset(&mut self, id: CtxId) -> Vec<Action> {
         let Some(ctx) = self.contexts.get_mut(&id) else {
             return Vec::new();
@@ -409,7 +438,7 @@ impl Ime {
         // Ctrl+Shift+click is a shortcut of the application, not a tap.
         ctx.tap.spoil();
         let mut out = std::mem::take(&mut ctx.pending);
-        ctx.flush_away_and_forget(&mut out);
+        ctx.end_word_on_leave(&mut out);
         out
     }
 
@@ -541,6 +570,7 @@ impl Ime {
     pub fn preedit_taken(&mut self, id: CtxId, taken: &str) -> Option<Vec<Action>> {
         let ctx = self.contexts.get_mut(&id)?;
         if taken.is_empty()
+            || ctx.reports_preedit
             || ctx.edit() != Edit::Preedit
             || !ctx.composer.text().starts_with(taken)
         {
@@ -553,6 +583,61 @@ impl Ime {
         ctx.taken.clear();
         ctx.taken.push_str(taken);
         Some(out)
+    }
+
+    /// After [`Ime::preedit_taken`], the taken letters left the field's text
+    /// again: the field showed the preedit as part of its text and dropped it
+    /// with the preedit, so nothing was taken. The word in progress is shown
+    /// as a preedit again, and in this focus the field is not watched again.
+    ///
+    /// `None` when no word in progress has letters taken.
+    pub fn preedit_returned(&mut self, id: CtxId) -> Option<Vec<Action>> {
+        let ctx = self.contexts.get_mut(&id)?;
+        if !ctx.takes_preedit || ctx.taken.is_empty() || ctx.composer.is_empty() {
+            return None;
+        }
+        ctx.takes_preedit = false;
+        ctx.reports_preedit = true;
+        ctx.taken.zeroize();
+        ctx.taken.clear();
+        if ctx.edit() != Edit::Preedit {
+            return None;
+        }
+        let mut out = std::mem::take(&mut ctx.pending);
+        let text = ctx.composer.text();
+        out.push(Action::UpdatePreedit {
+            text: text.to_owned(),
+            cursor: text.chars().count().try_into().unwrap_or(u32::MAX),
+        });
+        Some(out)
+    }
+
+    /// True while a field that takes the preedit has letters of the word in
+    /// progress held back: [`Ime::commit_held`] after a pause.
+    pub fn holding(&self, id: CtxId) -> bool {
+        self.contexts.get(&id).is_some_and(Context::holds_back)
+    }
+
+    /// A pause in typing in a field that takes the preedit: the letters held
+    /// back go into the field while it still has the focus, so a click that
+    /// follows (a search button, another field) finds the word there and none
+    /// of it reaches another field (D-FB-2). The word goes on over them as
+    /// over taken letters.
+    pub fn commit_held(&mut self, id: CtxId) -> Vec<Action> {
+        let Some(ctx) = self.contexts.get_mut(&id) else {
+            return Vec::new();
+        };
+        let mut out = std::mem::take(&mut ctx.pending);
+        if !ctx.holds_back() {
+            return out;
+        }
+        let text = ctx.composer.text();
+        let rest = text.strip_prefix(ctx.taken.as_str()).unwrap_or(text);
+        out.push(Action::Commit(rest.to_owned()));
+        ctx.taken.zeroize();
+        ctx.taken.clear();
+        ctx.taken.push_str(text);
+        out
     }
 
     /// Characters of the word in progress of a context (a length: safe to log).

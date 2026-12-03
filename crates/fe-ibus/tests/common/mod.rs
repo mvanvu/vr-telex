@@ -86,7 +86,13 @@ impl Sandbox {
                 format!("{MACHINE_ID}-unix-0"),
             ],
             uid: fs::metadata(&self.dir).expect("own dir").uid(),
-            limits: Limits::default(),
+            limits: Limits {
+                // Letters held back in a field that takes the preedit stay
+                // held however slowly a loaded machine runs the test; the
+                // tests of the pause set their own.
+                held_commit_pause: Duration::from_secs(60),
+                ..Limits::default()
+            },
         }
     }
 

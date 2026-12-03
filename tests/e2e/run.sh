@@ -557,10 +557,17 @@ for sc in $SCENARIOS; do
       [ "$IME" = none ] && { result FB-1 SKIP "no engine"; continue; }
       start_chrome || { result FB-1 FAIL "chrome did not start"; continue; }
       page_front; ensure_vi; page_eval "c.value=''; cState=''; c.focus(); 1" >/dev/null
-      $E2E inject --text "media dduowcj vieejt medix" --delay "$DELAY" --keys BackSpace a space SLEEP:0.5 >/dev/null
+      # Ctrl+Shift to EN and back inside the same focus keeps the field holding (no second `dđ`).
+      $E2E inject --text "media dduowcj vieejt medix" --delay "$DELAY" --keys BackSpace a space \
+        TOGGLE v i e e j t space TOGGLE d d u o w c j space SLEEP:0.5 >/dev/null
+      pause 0.5
+      # A new injection is a new focus. A pause without a key puts the held letters into the field
+      # (D-FB-2), so the focus-out at the end of the injection, which drops held letters, loses none.
+      $E2E inject --text "medi" --delay "$DELAY" --keys SLEEP:0.8 a space v i e e j t SLEEP:0.8 >/dev/null
       pause 0.5
       got=$(page_eval "c.value")
-      exp="media $(golden_of dduowcj) $(golden_of vieejt) media "
+      w1=$(golden_of dduowcj); w2=$(golden_of vieejt)
+      exp="media $w1 $w2 media vieejt $w1 media $w2"
       [ "$got" = "$exp" ] && result FB-1 PASS "controlled input holds the ${#exp} characters typed, each once" \
                           || result FB-1 FAIL "controlled input got [$got], expected [$exp]";;
     install)  # AC-5 / AC-6: install-then-type and uninstall inside the sandbox

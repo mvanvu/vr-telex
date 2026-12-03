@@ -991,3 +991,169 @@ fn a_field_that_keeps_its_preedit_is_not_changed_by_its_surrounding_text() {
         assert_eq!(app.type_letters(&other, "e").await, [preedit("me")]);
     });
 }
+
+/// Types `word` in a field that takes the preedit: its first letter is taken
+/// as `report` says, the rest of it is held. The field is at `cursor` before.
+async fn take_first_letter(shell: &mut Client, path: &str, word: &str, report: &str) {
+    let (first, rest) = word.split_at(1);
+    assert_eq!(shell.type_letters(path, first).await, [preedit(first)]);
+    let cursor = u32::try_from(report.chars().count()).expect("short");
+    let taken = shell.surrounding(path, report, cursor).await;
+    assert_eq!(taken.before, [hidden(Some(0))]);
+    for letter in rest.chars() {
+        let answer = shell.tap(path, letter as u32).await;
+        assert!(answer.handled());
+        assert_eq!(answer.before, [], "{letter} is held");
+    }
+}
+
+fn commits(seen: &[Seen]) -> Vec<&Seen> {
+    seen.iter()
+        .filter(|seen| matches!(seen, Seen::Commit(_)))
+        .collect()
+}
+
+/// D-FB-2: GNOME Shell delivers a commit that answers its `FocusOut` or
+/// `Reset` to whatever has the focus by then (the password field after a
+/// username, a search button). Held letters are dropped there, never sent.
+#[test]
+fn letters_held_in_a_field_that_took_the_preedit_never_reach_another_field() {
+    block_on(async {
+        let bus = Bus::start().await;
+        let mut shell = bus.greeted().await;
+        let path = shell_field(&mut shell, "", 0).await;
+        take_first_letter(&mut shell, &path, "admin", "a").await;
+        let out = shell.context(&path, "FocusOut", &()).await.ok();
+        assert_eq!(commits(&out.before), Vec::<&Seen>::new());
+        // The next field (here a password field) gets nothing either.
+        shell.context(&path, "FocusIn", &()).await.ok();
+        shell.set(&path, "ContentType", (8u32, 0u32)).await.ok();
+        assert_eq!(commits(&shell.unasked(QUIET).await), Vec::<&Seen>::new());
+
+        // A click: Reset, then the focus goes wherever it goes.
+        shell.set(&path, "ContentType", (0u32, 0u32)).await.ok();
+        shell.context(&path, "FocusOut", &()).await.ok();
+        shell.context(&path, "FocusIn", &()).await.ok();
+        assert_eq!(shell.surrounding(&path, "", 0).await.before, []);
+        take_first_letter(&mut shell, &path, "media", "m").await;
+        let reset = shell.context(&path, "Reset", &()).await.ok();
+        assert_eq!(commits(&reset.before), Vec::<&Seen>::new());
+        let out = shell.context(&path, "FocusOut", &()).await.ok();
+        assert_eq!(commits(&out.before), Vec::<&Seen>::new());
+    });
+}
+
+/// D-FB-2: "type media, pause, click the search button" searches `media`.
+#[test]
+fn held_letters_go_into_the_field_after_a_pause_without_a_key() {
+    assert_eq!(fe_ibus::HELD_COMMIT_PAUSE, Duration::from_millis(400));
+    assert_eq!(
+        fe_ibus::Limits::default().held_commit_pause,
+        fe_ibus::HELD_COMMIT_PAUSE
+    );
+    block_on(async {
+        let pause = Duration::from_millis(150);
+        let bus = Bus::start_with(|config| config.limits.held_commit_pause = pause).await;
+        let mut shell = bus.greeted().await;
+        let path = shell_field(&mut shell, "", 0).await;
+        take_first_letter(&mut shell, &path, "media", "m").await;
+        assert_eq!(
+            shell.unasked(pause * 4).await,
+            [Seen::Commit("edia".into())]
+        );
+        // The click that follows finds the word in the field: nothing more.
+        let out = shell.context(&path, "FocusOut", &()).await.ok();
+        assert_eq!(commits(&out.before), Vec::<&Seen>::new());
+
+        // The word goes on after a pause; only new letters follow.
+        shell.context(&path, "FocusIn", &()).await.ok();
+        assert_eq!(shell.surrounding(&path, "", 0).await.before, []);
+        take_first_letter(&mut shell, &path, "medi", "m").await;
+        assert_eq!(shell.unasked(pause * 4).await, [Seen::Commit("edi".into())]);
+        assert_eq!(shell.surrounding(&path, "medi", 4).await.before, []);
+        let a = shell.tap(&path, 'a' as u32).await;
+        assert_eq!(a.before, []);
+        let space = shell.key(&path, KEY_SPACE, 0).await;
+        assert_eq!(space.before, [Seen::Commit("a".into())]);
+        assert_eq!(shell.unasked(pause * 2).await, [], "nothing held");
+
+        // A field that keeps its preedit waits for the word's end.
+        shell.context(&path, "FocusOut", &()).await.ok();
+        shell.context(&path, "FocusIn", &()).await.ok();
+        assert_eq!(shell.type_letters(&path, "vie").await, [preedit("vie")]);
+        assert_eq!(shell.unasked(pause * 2).await, []);
+    });
+}
+
+/// Review FB-1 finding 2: an application that reports its preedit as part of
+/// its text looks like a field that took it, until taking the preedit away
+/// takes it out of the text too. No letter is lost and the field keeps its
+/// preedit.
+#[test]
+fn a_field_that_reports_its_preedit_in_place_keeps_its_preedit() {
+    block_on(async {
+        let bus = Bus::start().await;
+        let mut shell = bus.greeted().await;
+        let path = shell_field(&mut shell, "abc ", 4).await;
+        assert_eq!(shell.type_letters(&path, "m").await, [preedit("m")]);
+        // The preedit as the field's text: taken, as far as can be told.
+        let looks_taken = shell.surrounding(&path, "abc m", 5).await;
+        assert_eq!(looks_taken.before, [hidden(Some(0))]);
+        // Gone from the text with the preedit: it was never taken.
+        let back = shell.surrounding(&path, "abc ", 4).await;
+        assert_eq!(back.before, [preedit("m")]);
+        // Reported in place again: left alone for this focus.
+        assert_eq!(shell.type_letters(&path, "e").await, [preedit("me")]);
+        assert_eq!(shell.surrounding(&path, "abc me", 6).await.before, []);
+        assert_eq!(shell.type_letters(&path, "dia").await, [preedit("media")]);
+        assert_eq!(shell.surrounding(&path, "abc media", 9).await.before, []);
+        let space = shell.key(&path, KEY_SPACE, 0).await;
+        assert_eq!(
+            space.before,
+            [Seen::Commit("media".into()), hidden(Some(0))]
+        );
+    });
+}
+
+/// QC FB-1 DEF-1: Ctrl+Shift there and back in the same focus keeps the
+/// field holding, so `dd` makes `đ` and no second `dđ` appears.
+#[test]
+fn ctrl_shift_keeps_a_field_that_took_the_preedit_holding() {
+    block_on(async {
+        let bus = Bus::start().await;
+        let mut shell = bus.greeted().await;
+        let path = shell_field(&mut shell, "", 0).await;
+        take_first_letter(&mut shell, &path, "media", "m").await;
+        let space = shell.key(&path, KEY_SPACE, 0).await;
+        assert_eq!(space.before, [Seen::Commit("edia".into())]);
+        shell.tap_ctrl_shift(&path).await;
+        for letter in "vieejt".chars() {
+            assert!(!shell.tap(&path, letter as u32).await.handled(), "EN");
+        }
+        assert!(!shell.key(&path, KEY_SPACE, 0).await.handled());
+        shell.tap_ctrl_shift(&path).await;
+        shell.unasked(QUIET).await;
+        assert_eq!(bus.ime.mode(), Mode::Vi);
+        assert_eq!(shell.type_letters(&path, "dduowcj").await, []);
+        let space = shell.key(&path, KEY_SPACE, 0).await;
+        assert_eq!(space.before, [Seen::Commit("được".into())]);
+    });
+}
+
+/// Review FB-1 finding 3: positions count characters also after Vietnamese
+/// text that is already in a controlled field.
+#[test]
+fn a_controlled_field_that_holds_vietnamese_text_gets_each_letter_once() {
+    block_on(async {
+        let bus = Bus::start().await;
+        let mut shell = bus.greeted().await;
+        let path = shell_field(&mut shell, "được ", 5).await;
+        take_first_letter(&mut shell, &path, "media", "được m").await;
+        let space = shell.key(&path, KEY_SPACE, 0).await;
+        assert_eq!(space.before, [Seen::Commit("edia".into())]);
+        assert_eq!(shell.surrounding(&path, "được media ", 11).await.before, []);
+        assert_eq!(shell.type_letters(&path, "vieejt").await, []);
+        let space = shell.key(&path, KEY_SPACE, 0).await;
+        assert_eq!(space.before, [Seen::Commit("việt".into())]);
+    });
+}

@@ -169,7 +169,7 @@ how typing looks in that field.
 | libibus-like test client | capabilities.md (T5) | extended crates/fe-ibus/tests/common/mod.rs (gnome_shell_context, surrounding, ibus_text) |
 | Hold edit mode | ime-core `Edit::Hold` | reused; field-level switch added |
 
-## Rule compliance
+## Round 2 rule table (superseded by the Rule compliance table of Fix round 1 below)
 | Rule | Status | Evidence |
 |---|---|---|
 | AC-1 | pass | e2e fix `FB-1 PASS` (base FAIL `mmedmedia…`); repro after2 restore-sync `media` |
@@ -207,5 +207,119 @@ Decision D-FB-1 (the rule checker takes no decision IDs as rows): pass — detec
 
 Guard output: `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings` → exit 0.
 Skills loaded: ai-dev-team:implementation (bug mode).
+
+(round 2 ended DONE FB-1)
+
+## Fix round 1 (fresh developer, from these notes + 05_review_FB-1.md + QC FB-1 + D-FB-2)
+### Progress
+- read: notes, review (findings 1-4), QC FB-1 (DEF-1), D-FB-1/D-FB-2, cb41300 code; originals copied to qa-artifacts/FB-1/r1/orig
+- tests: ime-core taken.rs: focus-out/reset tests now expect the held part dropped; added pause (commit_held/holding), toggle, in-place-report tests; ime.rs/shared.rs: end_word_on_leave, commit_held, holding, preedit_returned, reports_preedit → taken 13/13 green
+- session.rs: a perl edit with a pipe delimiter broke the file; restored by cp from r1/orig (cmp ok), redone with the Edit tool
+- fe-ibus: Limits.held_commit_pause (HELD_COMMIT_PAUSE 400 ms), session pause timer (next_event Pause), took_from undo in field_report; 5 protocol tests added → protocol 32/32 green
+- red: new protocol.rs against cb41300 src (git archive in r1/red, Limits field added there only): 3 FAILED (FocusOut leak `left: [Commit("dmin")]`, pause `left: []` right `[Commit("edia")]`, in-place `left: []` right `[Preedit "m"]`); toggle + "được " tests green on cb41300 too
+- red (ime-core, mutation of end_word_on_leave, cp back + cmp ok): focus-out and reset tests FAILED, green after
+- related: `cargo test -p ime-core --locked` all ok (taken 13/13); `cargo test -p fe-ibus --locked` all ok (protocol 32/32)
+- guard + full workspace: exit 0; 276 passed, 0 failed, 1 ignored
+- release build (r1/target, 40 s) + e2e controlled/focus/toggle in Chrome: FB-1 PASS (44 chars), AC-3 PASS, AC-4 PASS, SEC-1 PASS 0 hits; AC-2:chrome-1 FAIL = known `Doer` (line 9 col 29, same as base); cleanup stopped 24 tagged processes, no /tmp/vrt-e2e.* left
+
+### Per finding
+**1. [major, review 1 + low 4] held word committed on Reset/FocusOut reaches the next field — fixed (D-FB-2 (a)+(b)).**
+- Change: ime-core `Context::end_word_on_leave` (ime.rs): in a field that takes the preedit, `reset` and `focus_out` drop the letters held back (wiped, `forget_word`) instead of committing them; what the field already holds stays. Other Hold clients (no preedit, no surrounding) still commit on both (AC-3, test `only_a_field_that_took_the_preedit_holds_for_a_pause`).
+- Pause commit: new `Ime::holding` / `Ime::commit_held` (+ `SharedIme` wrappers). `commit_held` commits the held part (the word minus what the field holds) and makes the whole word so far the field's `taken` text, so the word goes on over it like over taken letters (Telex after a pause → whole word follows, e.g. `vie`‖`ejt` → `vieviệt`, the D-FB-2 accepted cost; BackSpace then deletes in the field).
+- Timer path: the daemon had none in fe-ibus; smallest way: `Session.pause: Option<(context, Instant)>` and a third source in `next_event` (`sleep_until`, polled after messages and the mode watch, so a queued `FocusOut` always wins). Armed after every key event of a `gnome-shell` context while `holding`; cleared on FocusIn/FocusOut/Reset/Destroy; on expiry `pause_ended` → `commit_held` → `emit` (field still focused, since no FocusOut came). Delay = `Limits.held_commit_pause`, default `fe_ibus::HELD_COMMIT_PAUSE` = 400 ms (lib.rs). Test sandbox config sets 60 s so held-word tests never flake on a slow machine; the pause test sets 150 ms.
+- Tests: protocol `letters_held_in_a_field_that_took_the_preedit_never_reach_another_field` (FocusOut, then a password field, then Reset: no CommitText) — red on cb41300 `left: [Commit("dmin")] right: []`, green after; protocol `held_letters_go_into_the_field_after_a_pause_without_a_key` (Commit("edia") unasked after the pause; FocusOut after it sends nothing; word goes on after a pause; plain preedit field never commits on a pause) — red on cb41300 `left: [] right: [Commit("edia")]`, green after; ime-core `a_word_held_in_the_field_is_dropped_on_focus_out`, `later_words_in_the_field_are_held_until_the_focus_changes` (reset part) — red under mutation (end_word_on_leave forced to commit), green after; `the_held_letters_go_to_the_field_after_a_pause`, `a_word_goes_on_after_a_pause`.
+- Evidence real stack: e2e `controlled` second injection `medi`, 0.8 s pause, `a`, Space, `vieejt`, 0.8 s pause, then the injection-end FocusOut (which now drops held letters): field `… media việt` → FB-1 PASS.
+- Residual (inherent, noted): a CommitText of the pause that is already on the wire when the user clicks within the same instant can still arrive after the shell moved its focus (sub-millisecond window); an unfinished word clicked away from within 400 ms loses its held part (D-FB-2 cost).
+
+**2. [major, uncertain] apps that report their preedit in place — fixed, with a different detection than "text grew by more than the preedit" (deviation, reason below).**
+- Why not the literal rule: in Chrome the first bake report (`m` cur=1 after preedit `m`) is identical to an in-place report; waiting for a report where the text grew by more than the preedit means the next prefix is already baked (`mme` / `mmed`), so every first word of a focus would come out `mmedia` (AC-1 broken again; D35 forbids deleting it).
+- Change: the take still acts on the first report, then is confirmed: session `Context.took_from` keeps where the taken word started; a later report with the cursor back there (the app dropped its in-place preedit text when the preedit was hidden) calls new `Ime::preedit_returned`, which leaves Hold, shows the whole word as a preedit again and sets `reports_preedit` so the field is not watched again until the focus changes. Chrome keeps baked text, so its cursor never comes back to the start (cleared on any commit, FocusIn). No letter is lost and the field is not stuck in Hold; cost in such an app: one hide/show flicker of the first preedit per focus.
+- Test: protocol `a_field_that_reports_its_preedit_in_place_keeps_its_preedit` — red on cb41300 `left: [] right: [Preedit { text: "m", .. }]`, green after (word ends as `Commit("media")`); ime-core `a_field_that_shows_its_preedit_as_its_text_gets_it_back`.
+- Still unverified on a real LibreOffice (not installed); relies on GTK3 im-wayland sending a report after the preedit change, as the review describes.
+
+**3. [minor, qc DEF-1] `dđược` again after Ctrl+Shift EN→VI — not an engine defect; covered by tests, no code change needed for it.**
+- Root cause of the QC observation: every `e2e.py inject` call adds and removes the virtual keyboard; the removal makes Mutter/GNOME Shell send FocusOut (round-2 shell trace: `shell->eng Reset / FocusOut (only at the end of the injection)`), so X3a/X3b/X3c in qc fb1x were three focuses, and the third began with detection again (= the accepted once-per-focus cost). The toggle path never clears `takes_preedit` (only FocusIn with empty word / FocusOut do).
+- Tests (green on cb41300 and after; red→green not possible because the engine already behaves as expected): protocol `ctrl_shift_keeps_a_field_that_took_the_preedit_holding`, ime-core `ctrl_shift_keeps_the_field_holding`. Real stack: e2e `controlled` now does Ctrl+Shift, `vieejt` in EN, Ctrl+Shift, `dduowcj` inside one injection → `vieejt được` (no `dđược`) → FB-1 PASS.
+
+**4. [minor, review 3] controlled field already holding Vietnamese text — test added.**
+- Protocol `a_controlled_field_that_holds_vietnamese_text_gets_each_letter_once`: field `được `, cursor 5 (characters), type `media` → report `được m` cur 6 → hidden, `Commit("edia")`, then `vieejt` → `Commit("việt")`. Green on cb41300 and after (coverage).
+- Shell 46 empty-text report (note only): the first word of a focus is detected only if the field's report reaches the engine before the first preedit. Shell 50 forwards `''`; Shell 46 not checked here. Without that report the first word stays as before the fix (`mmedia` shape) and later words are detected as usual.
+
+### New states (round 1)
+| State | quit / teardown | Esc / cancel | input changes | second request | never returns |
+|---|---|---|---|---|---|
+| `Session.pause` (timer) | session dropped with the connection; `Destroy` clears it | Reset/FocusOut clear it, held letters dropped | each key re-arms; Ctrl+Shift/boundary ends the word → `holding` false → cleared | one at a time per session; another context's key only clears its own | `emit` bounded by SEND_TIMEOUT (5 s) → connection closed |
+| `Context.took_from` | gone with the context | cleared by FocusIn, any commit | page clearing the field mid-word → cursor at start → word shown as preedit again (no loss) | `preedit_returned` returns None when no taken word | — |
+| ime `reports_preedit` | wiped with context | cleared on FocusOut / FocusIn with no word | — | blocks only `preedit_taken` | — |
+Data-loss cases have a test each: drop on FocusOut/Reset (`letters_held…`, `…dropped_on_focus_out`), pause commit before focus loss (`held_letters_go_into_the_field…`), in-place undo (`a_field_that_reports…`).
+
+### Files changed (round 1)
+- crates/ime-core/src/ime.rs, crates/ime-core/src/shared.rs
+- crates/fe-ibus/src/lib.rs (`Limits.held_commit_pause`, `HELD_COMMIT_PAUSE`), crates/fe-ibus/src/session.rs
+- tests: crates/ime-core/tests/taken.rs, crates/fe-ibus/tests/protocol.rs, crates/fe-ibus/tests/common/mod.rs
+- e2e: tests/e2e/run.sh (`controlled`: toggle inside the focus, pause injection), tests/e2e/README.md
+- Not mine (changed by others meanwhile, untouched): README.md, packaging/common.sh, tests/install/run.sh, team files 01_spec.md/02_tasks.md/05_qc_report.md/decisions.md
+
+### Commands (round 1, trimmed)
+- `cargo test -p ime-core --locked` → every `test result: ok` (taken 13 passed)
+- `cargo test -p fe-ibus --locked` → every `test result: ok` (protocol 32 passed, 2.29 s)
+- red tree: `git archive cb41300` → r1/red + new tests; `CARGO_TARGET_DIR=r1/red-target run-heavy.sh cargo test -p fe-ibus --locked --test protocol` → `29 passed; 3 failed` (log r1/red-protocol.log)
+- guard: `run-heavy.sh sh -c 'cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings'` → exit 0 (r1/guard.log)
+- `run-heavy.sh cargo test --workspace --locked` → exit 0, 276 passed, 0 failed, 1 ignored (r1/workspace-tests.log)
+- `CARGO_TARGET_DIR=r1/target run-heavy.sh cargo build --release --locked -p vr-telex` → ok
+- `VR_TELEX_BIN=r1/target/release/vr-telex run-heavy.sh bash tests/e2e/run.sh --ime daemon --apps chrome --runs 1 --words 300 --seed 20261124 --scenarios "controlled focus toggle" --skip-install --allow-incomplete --out r1/e2e` →
+  `RESULT FB-1 PASS controlled input holds the 44 characters typed, each once` · `RESULT AC-3 PASS …` · `RESULT AC-4 PASS …` · `RESULT SEC-1 PASS … 0 hits` · `RESULT AC-2:chrome-1 FAIL … replaced 2` (known `Doer`, line 9 col 29, also on base) · `cleanup: stopped 24 tagged processes`
+- `rustfmt --edition 2024` on the 7 changed .rs files only
+
+### Self-review (round 1)
+- AC-3: only `gnome-shell` contexts get the timer; `end_word_on_leave` changes behaviour only when `takes_preedit`; Preedit/Surrounding/Hold clients, fcitx/xim unchanged (full workspace green, e2e AC-3/AC-4 PASS).
+- D35: no DeleteSurroundingText added; shell caps unchanged.
+- SEC-1/2/4: no log/print/Debug added; dropped letters wiped via `forget_word` (zeroize); `taken` zeroized before every overwrite in `commit_held` / `preedit_returned`; surrounding text still only borrowed; only offsets (`took_from`) kept.
+- `next_event` polls messages before the pause, so a queued FocusOut/Reset is handled before an expired pause.
+
+## Reuse (round 1)
+| Needed | Looked in | Result |
+|---|---|---|
+| timer in the session loop | session.rs `next_event`, capabilities.md | extended `next_event` with a `sleep_until` source; no new task/thread |
+| continue a word over text the field holds | ime.rs `taken` (round 2) | reused for the pause commit (`commit_held` sets `taken`) |
+| red tree of the old code | round-2 notes (`git archive` base) | same method in r1/red |
+| e2e of a controlled field | tests/e2e/run.sh `controlled` | extended in place |
+
+## Rule compliance
+| Rule | Status | Evidence |
+|---|---|---|
+| AC-1 | pass | e2e r1 `FB-1 PASS controlled input holds the 44 characters typed, each once`; protocol `a_controlled_field_that_holds_vietnamese_text_gets_each_letter_once`, `a_field_that_takes_the_preedit_into_its_text_gets_each_letter_once` |
+| AC-2 | pass | e2e controlled (Telex `được`/`việt`, BackSpace, after toggle and after a pause); taken.rs `a_word_goes_on_after_a_pause`; AC-2:chrome-1 only the known `Doer` line |
+| AC-3 | pass | workspace 276 passed; `only_a_field_that_took_the_preedit_holds_for_a_pause` (Hold client still commits on focus out); protocol plain preedit field gets no pause commit; e2e AC-3/AC-4 PASS |
+| AC-4 | pass | red→green: protocol FocusOut leak, pause, in-place (3 FAILED on cb41300, r1/red-protocol.log); ime-core drop tests red under mutation |
+| SEC-1 | pass | no logging added; e2e SEC-1 leak scan 0 hits |
+| SEC-2 | pass | held letters wiped on drop (`forget_word` → zeroize); `taken` zeroized before overwrite |
+| SEC-4 | pass | surrounding text borrowed only; only cursor offsets (`took_from`) stored |
+| BASE-10 | pass | related crates, then workspace once |
+| BASE-11 | pass | no staging/commit/stash/checkout |
+| BASE-14 | pass | guard+workspace, build+e2e run as background tasks, no sleep loops |
+| BASE-15 | pass | only the e2e's tagged sandbox processes stopped (by the script); live vr-telex.service and user Chrome untouched |
+| BASE-16 | pass | Reuse (round 1) table |
+| BASE-17 | pass | nothing installed, no new dependency (tokio `sleep_until` already in use) |
+| BASE-18 | pass | no sub-agents |
+| BASE-19 | pass | progress lines per step under Fix round 1 |
+| BASE-24 | pass | nothing staged |
+| BASE-25 | pass | guard exactly as written → exit 0 |
+| BASE-34 | pass | a hook refused a notes write with a backtick; rewritten with a quoted heredoc, not worked around |
+| BASE-37 | pass | replayed in real Chrome sandbox after the fix (r1/e2e); before = round-2/QC logs |
+| BASE-38 | pass | rustfmt on the changed files only |
+| BASE-51 | pass | originals in r1/orig; ime.rs mutation from r1/ime.rs.fixed, `cp` back + `cmp` ok; broken session.rs restored by `cp` from r1/orig + `cmp` ok |
+| BASE-54 | pass | builds, logs, red tree, e2e output only under qa-artifacts/FB-1/r1 |
+| COST-8 | pass | Edit tool for code; perl -pi only for small replacements; one failed perl edit undone by cp |
+| COST-9 | pass | nothing left running (background tasks exited; e2e cleanup stopped its 24 processes; 0 /tmp/vrt-e2e.*) |
+| COST-13 | pass | throwaway red tree in qa-artifacts/FB-1/r1 |
+| COST-26 | pass | per-change related runs only (taken, protocol, the two crates); workspace once |
+| COST-31 | pass | Self-review (round 1) section |
+n-a: BASE-1, BASE-2, BASE-3, BASE-4, BASE-5, BASE-6, BASE-7, BASE-8, BASE-9, BASE-12, BASE-13, BASE-20, BASE-21, BASE-22, BASE-23, BASE-26, BASE-27, BASE-28, BASE-29, BASE-30, BASE-31, BASE-32, BASE-33, BASE-35, BASE-36, BASE-39, BASE-40, BASE-41, BASE-42, BASE-43, BASE-44, BASE-45, BASE-46, BASE-47, BASE-48, BASE-49, BASE-50, BASE-52, BASE-53, BASE-55 (not exercised: no commit, no dependency, no UI screen, no data access) · COST-1, COST-2, COST-3, COST-4, COST-5, COST-6, COST-7, COST-10, COST-11, COST-12, COST-14, COST-15, COST-16, COST-17, COST-18, COST-19, COST-20, COST-21, COST-22, COST-23, COST-24, COST-25, COST-27, COST-28, COST-29, COST-30, COST-32, COST-33, COST-34, COST-35, COST-36, COST-37, COST-38, COST-39 (not exercised by this round)
+
+Decisions (rows not taken by the checker): D-FB-1 pass (detect + hide + hold, plus the in-place undo); D-FB-2 pass (pause commit `HELD_COMMIT_PAUSE` 400 ms + drop on Reset/FocusOut); D35 pass (no DeleteSurroundingText).
+
+Guard output: `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings` → exit 0.
+Skills loaded: ai-dev-team:implementation (fix mode).
 
 DONE FB-1

@@ -44,7 +44,14 @@ pub struct Limits {
     pub contexts_per_connection: usize,
     /// Size of one message, header included.
     pub message_bytes: usize,
+    /// How long a field that takes the preedit may hold letters back without
+    /// a key before they are committed into it (D-FB-2).
+    pub held_commit_pause: Duration,
 }
+
+/// The default of [`Limits::held_commit_pause`]: longer than the gap between
+/// two keys of a word, shorter than moving a hand to the mouse.
+pub const HELD_COMMIT_PAUSE: Duration = Duration::from_millis(400);
 
 impl Default for Limits {
     fn default() -> Self {
@@ -53,6 +60,7 @@ impl Default for Limits {
             contexts_per_connection: 64,
             // The largest message a client sends is a surrounding text.
             message_bytes: 128 * 1024,
+            held_commit_pause: HELD_COMMIT_PAUSE,
         }
     }
 }
