@@ -139,6 +139,11 @@ pub struct Composer {
     horn_at: Option<usize>,
     /// The undone key sits inside the text, so `raw` no longer ends like it.
     undo_inserted: bool,
+    /// After an undo whose next letter brought the raw keys back: the word as
+    /// it reads when typing goes on from the text shown instead (`us` + `er`
+    /// → `user`, where the raw keys give `usser`). Empty otherwise. The word
+    /// end commits it when only it is an English word.
+    shown_reading: String,
     tone_key_last: bool,
 }
 
@@ -170,6 +175,7 @@ impl Composer {
             tone_at: 0,
             horn_at: None,
             undo_inserted: false,
+            shown_reading: String::with_capacity(WORD_BYTES),
         }
     }
 
@@ -184,6 +190,9 @@ impl Composer {
         match self.mode {
             Mode::Raw => {
                 self.text.push(ch);
+                if !self.shown_reading.is_empty() {
+                    self.shown_reading.push(ch);
+                }
                 return Outcome::Invalid;
             }
             // After an undo the next letter decides: a foreign word keeps the raw
@@ -191,6 +200,8 @@ impl Composer {
             // on from the text shown (`lis` + `t` → `list`).
             Mode::Undone if ch.is_ascii_alphabetic() => {
                 if self.keeps_raw_after_undo(ch) {
+                    self.shown_reading.push_str(&self.text);
+                    self.shown_reading.push(ch);
                     self.restore_raw();
                 } else {
                     self.continue_shown(ch);
@@ -266,6 +277,8 @@ impl Composer {
             Mode::Raw => {
                 self.text.pop();
                 self.raw.pop();
+                // Stale now; the replay below rebuilds it from the keys left.
+                wipe_string(&mut self.shown_reading);
                 // The shortened raw keys may form a syllable again (`acf` → `ac`);
                 // take that state only when it shows the same text.
                 let mut keys = self.typed_keys();
@@ -435,6 +448,9 @@ impl Composer {
     /// Passthrough words (no syllable fits, or after an undo by repeat) commit
     /// the text shown: [`Lang::Vi`] when it has a Vietnamese letter (`viêts`),
     /// [`Lang::En`] when it has letters (`class`, `as` from `ass`), else `prev`.
+    /// When letters after an undo brought the raw keys back and those keys are
+    /// no English word, while going on from the text shown is one, that word
+    /// is committed with [`Lang::En`] (`usser` → `user`, `passs` → `pass`).
     /// One exception (D14): a word that ends in a tone-key undo, shows only
     /// ASCII and whose keys are in the English list commits its keys with
     /// [`Lang::En`] when `prev` is [`Lang::En`] (`the pass`, not `the pas`).
@@ -447,6 +463,13 @@ impl Composer {
             lang: Lang::En,
         };
         if self.mode != Mode::Viet {
+            let reading = self.shown_reading.as_str();
+            if !reading.is_empty() && !words::is_english(raw) && words::is_english(reading) {
+                return Finished {
+                    text: reading,
+                    lang: Lang::En,
+                };
+            }
             if prev == Lang::En && self.ends_in_tone_undo() && words::is_english(raw) {
                 return restore;
             }
@@ -507,6 +530,7 @@ impl Composer {
         self.tone_at = 0;
         self.horn_at = None;
         self.undo_inserted = false;
+        wipe_string(&mut self.shown_reading);
     }
 
     /// `ch` is already in `raw`; the undone key is the one before it.
@@ -1113,6 +1137,7 @@ mod tests {
             "nguwowif",
             "nghieeengs",
             "usern",
+            "usserrr",
             "vieetj",
             "tuow",
             "passport",
@@ -1130,6 +1155,10 @@ mod tests {
                 // not have grown either.
                 assert!(c.raw.capacity() == WORD_BYTES, "{keys}: raw grew");
                 assert!(c.text.capacity() == WORD_BYTES, "{keys}: text grew");
+                assert!(
+                    c.shown_reading.capacity() == WORD_BYTES,
+                    "{keys}: shown reading grew"
+                );
                 assert!(c.letters.capacity() == WORD_KEYS, "{keys}: letters grew");
             }
         }

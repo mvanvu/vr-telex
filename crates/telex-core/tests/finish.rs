@@ -131,7 +131,7 @@ fn passthrough_and_undo_words_are_english() {
                 ("class", "class", Lang::En),
                 ("https", "https", Lang::En),
                 ("lisst", "list", Lang::En),
-                ("asss", "asss", Lang::En),
+                ("asss", "ass", Lang::En),
                 ("ddd", "dd", Lang::En),
             ],
         );
@@ -591,11 +591,45 @@ fn tone_undo_english_words_follow_the_previous_word() {
     assert_eq!(sentence(&["pass"]), ["pas"]);
 }
 
+/// A tone key typed twice gives the key once (`ss` -> `s`); when the letters
+/// after it then bring the raw keys back, the word end still commits the
+/// shown-text reading if only that one is an English word (`usser` -> `user`,
+/// `passs` -> `pass`). Raw keys that are an English word keep winning
+/// (`session`, `password`), and a word in neither list keeps its raw keys.
+#[test]
+fn undo_then_restore_commits_the_english_reading_of_the_shown_text() {
+    for prev in ALL {
+        check(
+            prev,
+            &[
+                ("usser", "user", Lang::En),
+                ("Usser", "User", Lang::En),
+                ("USSER", "USER", Lang::En),
+                ("passs", "pass", Lang::En),
+                ("session", "session", Lang::En),
+                ("password", "password", Lang::En),
+                ("array", "array", Lang::En),
+                ("ussex", "ussex", Lang::En),
+            ],
+        );
+    }
+}
+
+/// BackSpace leaves the word as if the remaining keys were typed.
+#[test]
+fn backspace_after_undo_then_restore_reads_the_keys_left() {
+    let mut c = composed("usserr");
+    c.pop();
+    assert_eq!(c.finish(Lang::Unknown).text, "user");
+    c.pop();
+    assert_eq!(c.finish(Lang::Unknown).text, "use");
+}
+
 /// D14 limits: keys not in en.txt, a non-tone undo, or a shown text with a
 /// Vietnamese letter keep the shown text even after an English word.
 #[test]
 fn other_undo_words_keep_the_shown_text_after_english() {
-    for keys in ["tass", "ddd", "aaa", "vieetss", "asss"] {
+    for keys in ["tass", "ddd", "aaa", "vieetss"] {
         let c = composed(keys);
         assert_eq!(c.finish(Lang::En).text, c.text(), "{keys}");
     }
