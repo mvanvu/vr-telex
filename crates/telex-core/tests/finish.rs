@@ -210,6 +210,8 @@ fn every_english_list_word_follows_the_rules() {
     let en = data("en.txt");
     let vi = data("vi.txt");
     let vi: std::collections::HashSet<&str> = vi.lines().collect();
+    let first = data("vi_first.txt");
+    let first: std::collections::HashSet<&str> = first.lines().collect();
     let mut bad = Vec::new();
     let mut words = 0;
     let mut passthrough = 0;
@@ -264,15 +266,23 @@ fn every_english_list_word_follows_the_rules() {
         if (unknown.text, unknown.lang) != want {
             bad.push(format!("{word}: Unknown -> {:?}", unknown.lang));
         }
+        // A Vietnamese-first word stays Vietnamese even after English.
+        let vi_first = first.contains(c.text());
         let en = c.finish(Lang::En);
-        if (en.text, en.lang) != (word, Lang::En) {
+        let want = if vi_first {
+            (c.text(), Lang::Vi)
+        } else {
+            (word, Lang::En)
+        };
+        if (en.text, en.lang) != want {
             bad.push(format!("{word}: En -> {:?}", en.lang));
         }
         let upper = word.to_ascii_uppercase();
         let cu = composed(&upper);
         let fu = cu.finish(Lang::En);
-        if fu.text != upper {
-            bad.push(format!("{upper}: En not restored in typed case"));
+        let want = if vi_first { cu.text() } else { upper.as_str() };
+        if fu.text != want {
+            bad.push(format!("{upper}: En -> {:?}", fu.text));
         }
     }
     eprintln!(
@@ -563,6 +573,44 @@ fn vietnamese_words_end_an_english_run() {
     );
     // Words in both languages do not end it.
     assert_eq!(sentence(&["email", "to", "max"]), ["email", "to", "max"]);
+}
+
+/// Common Vietnamese words whose keys are a rare English word (`sex` → sẽ,
+/// `toots` → tốt) stay Vietnamese after an English word too.
+#[test]
+fn vietnamese_first_words_stay_after_english() {
+    assert_eq!(sentence(&["ok", "sex", "lafm"]), ["ok", "sẽ", "làm"]);
+    assert_eq!(sentence(&["code", "sex", "chayj"]), ["code", "sẽ", "chạy"]);
+    assert_eq!(sentence(&["user", "SEX"]), ["user", "SẼ"]);
+    assert_eq!(sentence(&["build", "toots"]), ["build", "tốt"]);
+    assert_eq!(sentence(&["cams", "own"]), ["cám", "ơn"]);
+    check(
+        Lang::En,
+        &[("sex", "sẽ", Lang::Vi), ("Sex", "Sẽ", Lang::Vi)],
+    );
+    // Pairs common in both languages still follow the previous word.
+    check(
+        Lang::En,
+        &[("test", "test", Lang::En), ("six", "six", Lang::En)],
+    );
+}
+
+/// Each Vietnamese-first word is a real syllable and the Telex reading of a
+/// word in the English list, so the list changes nothing else.
+#[test]
+fn every_vietnamese_first_word_overlaps_an_english_word() {
+    let vi = data("vi.txt");
+    let vi: std::collections::HashSet<&str> = vi.lines().collect();
+    let readings: std::collections::HashSet<String> = data("en.txt")
+        .lines()
+        .map(|w| composed(w).text().to_owned())
+        .collect();
+    let first = data("vi_first.txt");
+    assert!(!first.is_empty());
+    for w in first.lines() {
+        assert!(vi.contains(w), "{w}: not in vi.txt");
+        assert!(readings.contains(w), "{w}: no English word reads as it");
+    }
 }
 
 /// D14: an English word ending in a tone-key undo commits its keys after an

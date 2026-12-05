@@ -435,6 +435,8 @@ impl Composer {
     /// - keys in the English list and text not in the Vietnamese list: the raw keys, [`Lang::En`];
     /// - keys in the English list and text in the Vietnamese list: the raw keys
     ///   with [`Lang::En`] when `prev` is [`Lang::En`], else the text with [`Lang::Vi`];
+    ///   a common Vietnamese word whose keys are a rare English word (`sex` →
+    ///   `sẽ`, the Vietnamese-first list) is always the text with [`Lang::Vi`];
     /// - otherwise the text, [`Lang::Vi`].
     ///
     /// Words whose text equals the keys commit unchanged. A common English word
@@ -499,7 +501,10 @@ impl Composer {
         if !is_complete(&self.letters, s) {
             return restore;
         }
-        if !words::is_english(raw) || (prev != Lang::En && words::is_vietnamese(text)) {
+        if !words::is_english(raw)
+            || words::is_vietnamese_first(text)
+            || (prev != Lang::En && words::is_vietnamese(text))
+        {
             return keep(Lang::Vi);
         }
         restore

@@ -15,6 +15,10 @@ const VI: &str = include_str!("../data/vi.txt");
 /// Vietnamese syllables that Telex leaves unchanged and that are also English
 /// words (lowercase ASCII, generated, D15).
 const EN_BOTH: &str = include_str!("../data/en_both.txt");
+/// Common Vietnamese syllables whose Telex keys are a rare English word
+/// (`sẽ` from `sex`, `tốt` from `toots`): they stay Vietnamese even after an
+/// English word (lowercase, NFC, hand-curated).
+const VI_FIRST: &str = include_str!("../data/vi_first.txt");
 
 /// `raw` (the keys typed) is in the English list, ignoring ASCII case.
 pub(crate) fn is_english(raw: &str) -> bool {
@@ -36,6 +40,11 @@ pub(crate) fn is_also_english(raw: &str) -> bool {
 /// `text` (the composed word) is in the Vietnamese list, ignoring case.
 pub(crate) fn is_vietnamese(text: &str) -> bool {
     contains(VI, text.chars().flat_map(char::to_lowercase))
+}
+
+/// `text` (the composed word) is a Vietnamese-first word, ignoring case.
+pub(crate) fn is_vietnamese_first(text: &str) -> bool {
+    contains(VI_FIRST, text.chars().flat_map(char::to_lowercase))
 }
 
 /// Binary search for a line equal to `key` in a byte-sorted, LF-separated
@@ -106,6 +115,8 @@ mod tests {
         assert!(is_vietnamese("Việt"));
         assert!(is_vietnamese("VIỆT"));
         assert!(!is_vietnamese("úe"));
+        assert!(is_vietnamese_first("SẼ"));
+        assert!(!is_vietnamese_first("tét"));
     }
 
     #[test]
@@ -124,7 +135,7 @@ mod tests {
 
     #[test]
     fn embedded_lists_are_sorted_and_unique() {
-        for list in [EN, EN_PLAIN, EN_BOTH, VI] {
+        for list in [EN, EN_PLAIN, EN_BOTH, VI, VI_FIRST] {
             let lines: Vec<&str> = list.lines().collect();
             assert!(lines.windows(2).all(|w| w[0] < w[1]));
             assert!(
